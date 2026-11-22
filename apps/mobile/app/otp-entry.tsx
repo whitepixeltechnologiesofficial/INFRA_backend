@@ -1,4 +1,4 @@
-﻿// app/otp-entry.tsx
+// app/otp-entry.tsx
 import { onboardingApi } from '@/api/onboardingApi';
 import { useSessionContext } from '@/providers/SessionProvider';
 import { useKeyboardHeight } from '@/hooks/use-keyboard-height';
@@ -6,7 +6,7 @@ import { requireLegalAccepted } from '@/lib/legal-acceptance';
 import { Ionicons } from '@expo/vector-icons';
 import { parsePhoneNumberFromString } from 'libphonenumber-js/mobile';
 import { router, useLocalSearchParams } from 'expo-router';
-// import { LinearGradient } from 'expo-linear-gradient'; // shimmed for Expo Go
+import { LinearGradient } from "expo-linear-gradient";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -154,7 +154,7 @@ export default function OtpEntryScreen() {
           // it. Persist that exact value: inventing a local id here broke
           // /session/check, socket auth and refresh after the first reload.
           const deviceId = result.deviceId;
-          // Write all tokens in parallel â€” saves ~100ms on cold storage.
+          // Write all tokens in parallel — saves ~100ms on cold storage.
           await Promise.all([
             SecureStore.setItemAsync('userId', result.userId),
             SecureStore.setItemAsync('deviceId', deviceId),
@@ -302,7 +302,7 @@ export default function OtpEntryScreen() {
 
   return (
     <SafeAreaView style={styles.safeRoot} edges={['top']}>
-      <View
+      <LinearGradient
         colors={[C.bg2, C.bg]}
         start={{ x: 0.5, y: 0 }}
         end={{ x: 0.5, y: 0.45 }}
@@ -363,7 +363,7 @@ export default function OtpEntryScreen() {
               {error ? (
                 <Text style={styles.error}>{error}</Text>
               ) : expired ? (
-                <Text style={styles.expired}>OTP expired â€” request a new one</Text>
+                <Text style={styles.expired}>OTP expired — request a new one</Text>
               ) : (
                 <Text style={styles.expiry}>
                   OTP expires in <Text style={styles.expiryTime}>{clock}</Text>
@@ -387,7 +387,7 @@ export default function OtpEntryScreen() {
               disabled={OTP.length !== BOXES || isVerifying || isLocked || expired}
               onPress={() => verify(OTP)}
             >
-              <Text style={styles.btnText}>{isVerifying ? 'Verifyingâ€¦' : 'Verify'}</Text>
+              <Text style={styles.btnText}>{isVerifying ? 'Verifying…' : 'Verify'}</Text>
             </Pressable>
 
             <Pressable
@@ -397,7 +397,7 @@ export default function OtpEntryScreen() {
               hitSlop={8}
             >
               <Text style={styles.resendText}>
-                Didn&apos;t receive an OTP?{' '}
+                Didn't receive an OTP?{' '}
                 <Text
                   style={[
                     styles.resendLink,
@@ -414,12 +414,12 @@ export default function OtpEntryScreen() {
             </Pressable>
           </View>
         </View>
-      </View>
+      </LinearGradient>
     </SafeAreaView>
   );
 }
 
-// â”€â”€â”€ Styles (hardcoded fonts) â”€â”€â”€
+// —————————— Styles (hardcoded fonts) ——————————
 const styles = StyleSheet.create({
   safeRoot: {
     flex: 1,

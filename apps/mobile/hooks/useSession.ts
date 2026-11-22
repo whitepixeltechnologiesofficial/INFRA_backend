@@ -183,6 +183,9 @@ export const useSession = () => {
     router.replace('/phone-entry');
   };
 
+  /** Re-read SecureStore and re-validate — call after a login writes tokens. */
+  const refreshSession = initializeSession;
+
   return {
     isLoading,
     isAuthenticated,
@@ -193,8 +196,7 @@ export const useSession = () => {
     sessionMessage,
     createSession,
     checkSession,
-    /** Re-read SecureStore and re-validate — call after a login writes tokens. */
-    refreshSession: initializeSession,
     logout,
+    refreshSession,
   };
 };

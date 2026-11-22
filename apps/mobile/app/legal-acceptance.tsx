@@ -321,7 +321,7 @@ By tapping the acceptance button, you confirm that you are at least 16 years old
     body: `As a global service using managed free-tier infrastructure providers, your data may be processed in countries other than your own. The actual data-hosting regions and any appropriate transfer safeguards (e.g., GDPR Standard Contractual Clauses if EU user data is involved) will be confirmed as the infrastructure is finalised.`,
   },
   {
-    title: '10. Children\'s Privacy',
+    title: "10. Children's Privacy",
     body: `The Service is not directed at children under 16. We do not knowingly collect data from children under this age. See Terms Section 2 regarding eligibility.`,
   },
   {
@@ -348,6 +348,7 @@ const SCROLL_END_THRESHOLD = 24;
 
 export default function LegalAcceptanceScreen() {
   const [hasReadTerms, setHasReadTerms] = useState(false);
+  const [accepted, setAccepted] = useState(false);
   const [viewportH, setViewportH] = useState(0);
   const [contentH, setContentH] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
@@ -422,6 +423,11 @@ export default function LegalAcceptanceScreen() {
     if (ch > 0 && vh > 0 && ch <= vh) setHasReadTerms(true);
   }, []);
 
+  const toggleAccepted = () => {
+    if (!hasReadTerms) return;
+    setAccepted((prev) => !prev);
+  };
+
   if (resuming) {
     return <View style={styles.root} />;
   }
@@ -449,7 +455,7 @@ export default function LegalAcceptanceScreen() {
         </View>
 
         <View style={styles.listHeader}>
-          <Text style={styles.cardTitle}>Terms and Conditions &amp; Privacy Policy</Text>
+          <Text style={styles.cardTitle}>Terms and Conditions & Privacy Policy</Text>
         </View>
 
         <ScrollView
@@ -478,7 +484,7 @@ export default function LegalAcceptanceScreen() {
             </View>
           ))}
           <Text style={styles.endMark}>
-            - End of Terms and Conditions &amp; Privacy Policy ({LEGAL_DOCUMENT_VERSION}) -
+            - End of Terms and Conditions & Privacy Policy ({LEGAL_DOCUMENT_VERSION}) -
           </Text>
         </ScrollView>
 
@@ -488,14 +494,30 @@ export default function LegalAcceptanceScreen() {
           </Text>
         ) : null}
 
+        <Pressable
+          style={[styles.checkboxRow, !hasReadTerms && styles.checkboxLocked]}
+          onPress={toggleAccepted}
+          disabled={!hasReadTerms}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: accepted, disabled: !hasReadTerms }}
+          hitSlop={8}
+        >
+          <View style={[styles.checkbox, accepted && styles.checkboxChecked]}>
+            {accepted ? <Text style={styles.checkmark}>✓</Text> : null}
+          </View>
+          <Text style={styles.checkboxText}>
+            I have read and accept the Terms & Conditions and Privacy Policy
+          </Text>
+        </Pressable>
+
         <View style={styles.bottomSection}>
           <Pressable
-            style={[styles.btn, (!hasReadTerms || isSaving) && styles.btnDisabled]}
+            style={[styles.btn, (!hasReadTerms || !accepted || isSaving) && styles.btnDisabled]}
             onPress={handleAgree}
-            disabled={!hasReadTerms || isSaving}
+            disabled={!hasReadTerms || !accepted || isSaving}
             accessibilityRole="button"
             accessibilityLabel="I agree, I am 16+"
-            accessibilityState={{ disabled: !hasReadTerms || isSaving }}
+            accessibilityState={{ disabled: !hasReadTerms || !accepted || isSaving }}
           >
             <Text style={styles.btnText}>I agree, I am 16+</Text>
           </Pressable>
@@ -599,6 +621,40 @@ const styles = StyleSheet.create({
     color: C.inkDim,
     fontSize: 13,
     lineHeight: 18,
+    fontFamily: Fonts.body,
+  },
+  checkboxRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginTop: 18,
+  },
+  checkboxLocked: {
+    opacity: 0.45,
+  },
+  checkbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: C.borderSoft,
+    marginRight: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkboxChecked: {
+    backgroundColor: C.accent,
+    borderColor: C.accent,
+  },
+  checkmark: {
+    color: C.bg,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  checkboxText: {
+    flex: 1,
+    color: C.textDim,
+    fontSize: 14.5,
+    lineHeight: 21,
     fontFamily: Fonts.body,
   },
   bottomSection: {
