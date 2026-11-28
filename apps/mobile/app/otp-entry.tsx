@@ -397,7 +397,11 @@ export default function OtpEntryScreen() {
               hitSlop={8}
             >
               <Text style={styles.resendText}>
+<<<<<<< HEAD
                 Didn't receive an OTP?{' '}
+=======
+                Didn&apos;t receive an OTP?{' '}
+>>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
                 <Text
                   style={[
                     styles.resendLink,

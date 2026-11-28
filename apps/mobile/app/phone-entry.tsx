@@ -4,6 +4,7 @@ import { COUNTRIES, type Country } from '@/constants/countries';
 import { requireLegalAccepted } from '@/lib/legal-acceptance';
 import { Fonts } from '@/constants/typography';
 import { useKeyboardHeight } from '@/hooks/use-keyboard-height';
+import { requireLegalAccepted } from '@/lib/legal-acceptance';
 import { Ionicons } from '@expo/vector-icons';
 import { requireLegalAccepted } from '@/lib/legal-acceptance';
 import {

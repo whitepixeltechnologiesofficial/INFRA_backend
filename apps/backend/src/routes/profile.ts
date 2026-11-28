@@ -90,7 +90,13 @@ router.post("/create", async (req: Request, res: Response) => {
         createdAt: updated.createdAt.toISOString(),
       },
     });
+<<<<<<< HEAD
   } catch {
+=======
+
+  } catch {
+
+>>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
     console.error("POST /profile/create error");
     res.status(500).json({ error: "Internal server error" });
   }
@@ -124,7 +130,13 @@ router.post("/get", async (_req: Request, res: Response) => {
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     });
+<<<<<<< HEAD
   } catch {
+=======
+
+  } catch {
+
+>>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
     console.error("POST /profile/get error");
     res.status(500).json({ error: "Internal server error" });
   }
@@ -189,7 +201,13 @@ router.post("/update", async (req: Request, res: Response) => {
         updatedAt: updated.updatedAt.toISOString(),
       },
     });
+<<<<<<< HEAD
   } catch {
+=======
+
+  } catch {
+
+>>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
     console.error("POST /profile/update error");
     res.status(500).json({ error: "Internal server error" });
   }

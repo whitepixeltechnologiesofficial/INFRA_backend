@@ -1,5 +1,6 @@
 // lib/legal-acceptance.ts
 //
+<<<<<<< HEAD
 // LEGAL-GATE — Durable legal-acceptance gate (ONB-1.3).
 //
 // The "I agree, I am 16+" action on legal-acceptance is the ONLY authorized
@@ -70,8 +71,34 @@ export function clearLegalAcceptance(): Promise<void> {
 export async function hasAcceptedLegal(): Promise<boolean> {
   const raw = await getItem(LEGAL_ACCEPTANCE_STORAGE_KEY);
   return isLegalAcceptedValue(raw);
+=======
+// Durable legal acceptance gate. Uses expo-secure-store so the choice survives
+// app restores and OS upgrades. The version string is compared against the
+// backend legalVersion field to detect out-of-date acceptance.
+
+import * as SecureStore from 'expo-secure-store';
+
+const KEY = 'legalAcceptedVersion';
+const LEGAL_ACCEPTANCE_VERSION = 'v2.0';
+
+export async function hasAcceptedLegal(): Promise<boolean> {
+  try {
+    const stored = await SecureStore.getItemAsync(KEY);
+    return stored === LEGAL_ACCEPTANCE_VERSION;
+  } catch {
+    return false;
+  }
+}
+
+export async function recordLegalAcceptance(): Promise<void> {
+  await SecureStore.setItemAsync(KEY, LEGAL_ACCEPTANCE_VERSION);
+>>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
 }
 
 export async function requireLegalAccepted(): Promise<boolean> {
   return hasAcceptedLegal();
+<<<<<<< HEAD
 }
+=======
+}
+>>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb

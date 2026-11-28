@@ -34,12 +34,18 @@ export function normalizePhoneNumber(
 
     // E.164 format: +[country code][subscriber number], no spaces/dashes
     return parsed.format("E.164");
+<<<<<<< HEAD
   } catch {
+=======
+
+  } catch {
+
+>>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
     // parsePhoneNumber throws on invalid input
     return null;
   }
 }
-
+ 
 /**
  * Validate and normalize a phone number, throwing an error if invalid.
  *

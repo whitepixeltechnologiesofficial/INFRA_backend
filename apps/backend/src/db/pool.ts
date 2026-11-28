@@ -29,6 +29,7 @@ export interface PoolOptions {
 }
 
 /**
+<<<<<<< HEAD
  * Drops `sslmode` from the URL handed to pg.
  *
  * pg builds its client config with `Object.assign({}, config, parse(connectionString))`,
@@ -49,6 +50,8 @@ function withoutSslMode(url: URL): string {
 }
 
 /**
+=======
+>>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
  * Builds a pg Pool with transport security decided in code rather than left to a
  * substring of the connection string.
  *
@@ -95,6 +98,7 @@ export function createPool({ connectionString }: PoolOptions): pg.Pool {
   }
 
   const ca = loadCa();
+<<<<<<< HEAD
   const verifyServer = sslmode === "verify-full" || ca !== undefined;
   if (!ca) {
     console.warn(
@@ -105,12 +109,24 @@ export function createPool({ connectionString }: PoolOptions): pg.Pool {
         : `[db] TLS enabled for ${url.hostname} (sslmode=${sslmode}) but DATABASE_CA_CERT is not set, ` +
           `so the server certificate is NOT verified. The connection is encrypted but the peer is ` +
           `unauthenticated. Set DATABASE_CA_CERT to a PEM file to close this.`,
+=======
+  if (!ca) {
+    console.warn(
+      `[db] TLS enabled for ${url.hostname} (sslmode=${sslmode}) but DATABASE_CA_CERT is not set, ` +
+        `so the server certificate is NOT verified. The connection is encrypted but the peer is ` +
+        `unauthenticated. Set DATABASE_CA_CERT to a PEM file to close this.`,
+>>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
     );
   }
 
   return new Pool({
+<<<<<<< HEAD
     connectionString: withoutSslMode(url),
     ssl: ca ? { ca, rejectUnauthorized: true } : verifyServer ? true : { rejectUnauthorized: false },
+=======
+    connectionString,
+    ssl: ca ? { ca, rejectUnauthorized: true } : { rejectUnauthorized: false },
+>>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
   });
 }
 
@@ -125,6 +141,7 @@ export async function assertTls(pool: pg.Pool, connectionString: string): Promis
   const client = await pool.connect();
   try {
     const res = await client.query("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()");
+<<<<<<< HEAD
     const serverSaysSsl = res.rows[0]?.ssl === true;
 
     // A connection pooler (Supavisor, PgBouncer) terminates TLS itself and
@@ -139,6 +156,12 @@ export async function assertTls(pool: pg.Pool, connectionString: string): Promis
       throw new Error(
         `Refusing to continue: the connection to ${url.hostname} is NOT encrypted ` +
           `(pg_stat_ssl.ssl=${res.rows[0]?.ssl}, client stream encrypted=${clientSideEncrypted}).`,
+=======
+    if (res.rows[0]?.ssl !== true) {
+      throw new Error(
+        `Refusing to continue: the connection to ${url.hostname} is NOT encrypted ` +
+          `(pg_stat_ssl.ssl=${res.rows[0]?.ssl}).`,
+>>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
       );
     }
   } finally {
