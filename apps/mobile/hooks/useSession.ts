@@ -102,20 +102,25 @@ export const useSession = () => {
     }
   };
 
-  /** Silent logout — clear all local state, navigate to phone-entry. */
+  /**
+   * §7.3 — Silent logout for an OLD device (PRD 5.2/5.3).
+   * Used by the force_logout push AND by the resume-time check.
+   * NO alert, NO message, NO navigation here: setting isAuthenticated to
+   * false lets the AuthGate in app/_layout.tsx send the phone back to the
+   * SPLASH screen by itself.
+   */
   const silentLogout = async () => {
-    setSessionValid(false);
-    setSessionMessage('Logged in on another device');
     await SecureStore.deleteItemAsync('userId');
     await SecureStore.deleteItemAsync('deviceId');
     await SecureStore.deleteItemAsync('accessToken');
     await SecureStore.deleteItemAsync('refreshToken');
     await SecureStore.deleteItemAsync('displayPhone');
+    setSessionValid(false);
+    setSessionMessage(null);
     setIsAuthenticated(false);
     setUserId(null);
     setDeviceId(null);
     setDisplayPhone(null);
-    router.replace('/phone-entry');
   };
 
   const checkSession = async () => {
@@ -197,6 +202,7 @@ export const useSession = () => {
     createSession,
     checkSession,
     logout,
+    silentLogout,
     refreshSession,
   };
 };
