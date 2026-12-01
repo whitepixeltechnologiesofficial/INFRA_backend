@@ -186,8 +186,8 @@ async function main() {
     assert("resend blocked: status 429", resend.status === 429);
 
     assert(
-      "resend: RESEND_COOLDOWN_ACTIVE",
-      resend.data.error === "RESEND_COOLDOWN_ACTIVE",
+      "resend during lockout: LOCKED_OUT",
+      resend.data.error === "LOCKED_OUT",
     );
 
     assert(
