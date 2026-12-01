@@ -1,9 +1,13 @@
 // app/legal-acceptance.tsx
-import { router } from 'expo-router';
-// import { LinearGradient } from 'expo-linear-gradient'; // shimmed for Expo Go
+import { onboardingApi } from '@/api/onboardingApi';
+import { resolveLegalAcceptResult } from '@/lib/legal-navigation';
+import { Fonts } from '@/constants/typography';
 import { Ionicons } from '@expo/vector-icons';
+import { router, useLocalSearchParams } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Alert,
   BackHandler,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -14,7 +18,6 @@ import {
   Text,
   View,
 } from 'react-native';
-import { Fonts } from '@/constants/typography';
 
 const C = {
   bg: '#0B0F14',
@@ -30,60 +33,199 @@ const C = {
   disabled: '#1E5C55',
 };
 
-const TERMS_SECTIONS: { title: string; body: string }[] = [
+type LegalSection = { part?: string; title: string; body: string };
+
+// Version of the in-app legal document. Keep this in sync with the
+// web PDF (public/docs/WPT_Terms_of_Service_Privacy_Policy_v1.1.pdf)
+// and the backend CURRENT_LEGAL_VERSION (apps/backend/src/auth/legal-gate.ts).
+const LEGAL_DOCUMENT_VERSION = 'v1.1';
+
+// Text copied word for word from "Terms of Service & Privacy Policy — Draft v1.1"
+// (White Pixel Technologies, 11 Aug 2026). Only two kinds of edits were made:
+// 1. "[App Name]" is shown as "the App" (the product name is not decided yet).
+// 2. The internal "Flag for legal review" notes are left out (they are notes
+// for our lawyer, not text for users).
+const LEGAL_SECTIONS: LegalSection[] = [
   {
-    title: '1. Introduction',
-    body: 'Welcome to ONB. These Terms and Conditions ("Terms") govern your access to and use of our mobile application and related services. By creating an account or otherwise using the app, you agree to be bound by these Terms. This is dummy placeholder text provided for demonstration purposes only.',
+    part: 'Part A - Terms of Service',
+    title: '1. Acceptance of Terms',
+    body: `By creating an account or using the App (“the Service”), operated by White Pixel Technologies (“WPT,” “we,” “us”), you agree to these Terms of Service (“Terms”). If you do not agree, do not use the Service.`,
   },
   {
     title: '2. Eligibility',
-    body: 'You must be at least 18 years old, or the age of majority in your jurisdiction, to use this app. By using the app, you represent and warrant that you meet these requirements and that you have not been previously suspended or removed from the service.',
+    body: `You must be at least 16 years old to use the Service. We set this age uniformly across all regions for consistency, even though some jurisdictions (e.g., certain EU member states under GDPR, or the US under COPPA) permit a lower age with parental consent. If we learn an account belongs to someone under 16, we reserve the right to suspend or delete it.`,
   },
   {
-    title: '3. Your Account',
-    body: 'You are responsible for maintaining the confidentiality of the information associated with your account, including your phone number and verification codes. You agree to notify us immediately of any unauthorized use of your account. We are not liable for any loss caused by unauthorized access.',
+    title: '3. Description of the Service',
+    body: `The App is an end-to-end encrypted (E2EE) messaging application enabling 1:1 and group text messaging, media and voice note sharing, and related communication features across Android, iOS, and Web. Messages and media are encrypted such that WPT cannot read their content in transit or at rest, except in the limited circumstance described in Section 7 (Reporting).`,
   },
   {
-    title: '4. Acceptable Use',
-    body: 'You agree not to misuse the app. This includes attempting to gain unauthorized access to the app or related systems, interfering with other users, reverse engineering the software, or using the app for any unlawful, fraudulent, or harmful purpose. We may suspend or terminate access for violations.',
+    title: '4. Your Account',
+    body: `You register using a valid phone number, verified via a one-time code (OTP). One account per phone number. You are responsible for maintaining control of the device(s) and phone number associated with your account.
+
+You are responsible for all activity under your account. Notify us immediately if you suspect unauthorized access.
+
+Logging into the Service on a new device automatically signs out any other active session (phone or Web) tied to that account, for security purposes. See our Privacy Policy for details.`,
   },
   {
-    title: '5. Intellectual Property',
-    body: 'All content, branding, features, and functionality within the app are owned by us or our licensors and are protected by applicable intellectual property laws. Nothing in these Terms grants you any right, title, or interest in the app except for the limited, revocable right to use it.',
+    title: '5. Acceptable Use',
+    body: `You agree not to use the Service to:
+• Violate any applicable law or regulation;
+• Harass, threaten, abuse, or harm another person;
+• Send spam, unsolicited bulk messages, or fraudulent content;
+• Distribute content depicting child sexual abuse, exploitation, or any illegal content;
+• Impersonate another person or misrepresent your affiliation;
+• Attempt to interfere with, disrupt, or reverse-engineer the Service or its encryption;
+• Use the Service for any commercial messaging, automated bulk communication, or business purpose not explicitly authorized by WPT.`,
   },
   {
-    title: '6. Privacy',
-    body: 'Your privacy matters to us. Our collection and use of personal information is described in our Privacy Policy, which is incorporated into these Terms by reference. Dummy paragraph: we may collect device identifiers, usage data, and the phone number you provide during onboarding.',
+    title: '6. User Content',
+    body: `You retain ownership of the messages, media, and other content you send (“User Content”).
+
+Because the Service is end-to-end encrypted, WPT does not have routine access to the content of your messages. Messages are removed from our servers immediately upon successful delivery; undelivered messages are automatically deleted after 30 days.
+
+The limited exception is described in Section 7.`,
   },
   {
-    title: '7. Third-Party Services',
-    body: 'The app may rely on third-party services such as SMS delivery providers for one-time passcodes. We do not control those third parties and are not responsible for their availability, accuracy, or practices. Your dealings with third parties are solely between you and them.',
+    title: '7. Reporting & Enforcement',
+    body: `If you report another user or group, the most recent messages from that conversation (as they exist on your device) and related metadata (phone number, timestamps, message type) are forwarded to WPT for review. This is the only circumstance in which WPT receives message content, and it occurs only because you — the reporter — voluntarily share content already visible on your own device.
+
+Reported content is retained for up to 30 days for review purposes and then deleted.
+
+We may issue warnings, temporarily restrict, or permanently ban accounts found to violate these Terms. We are not obligated to disclose the outcome of a report to the reporting party or to the reported user.
+
+Blocks and reports associated with a phone number persist even if the associated account is deleted and a new account is later created with the same number.`,
   },
   {
-    title: '8. Disclaimers',
-    body: 'The app is provided on an "as is" and "as available" basis without warranties of any kind, whether express or implied. We do not guarantee that the app will be uninterrupted, secure, or error-free. Dummy text: use of the app is at your own risk.',
+    title: '8. Termination',
+    body: `By you: You may delete your account at any time via the app. Deletion is permanent; your profile data and device-local message history are not recoverable by WPT. Other users’ existing conversation history with you is not remotely altered.
+
+By us: We may suspend or terminate your account for violation of these Terms, at our discretion, with or without notice.
+
+A phone number associated with a deleted account may not be used to create a new account for 48 hours.`,
   },
   {
-    title: '9. Limitation of Liability',
-    body: 'To the maximum extent permitted by law, we shall not be liable for any indirect, incidental, special, consequential, or punitive damages arising out of or relating to your use of the app, even if advised of the possibility of such damages.',
+    title: '9. Intellectual Property',
+    body: `The Service, including its software, design, and branding, is owned by WPT and protected by applicable intellectual property laws. These Terms do not grant you any rights to WPT’s intellectual property beyond the limited right to use the Service as intended.`,
   },
   {
-    title: '10. Changes to These Terms',
-    body: 'We may modify these Terms from time to time. If we make material changes, we will notify you within the app before the changes take effect. Continued use of the app after changes become effective constitutes acceptance of the revised Terms.',
+    title: '10. Disclaimers',
+    body: `The Service is provided “as is” and “as available,” without warranties of any kind, express or implied, including but not limited to fitness for a particular purpose, merchantability, or non-infringement. WPT does not guarantee uninterrupted or error-free operation, particularly given the Service’s reliance on free-tier infrastructure during its initial phase.`,
   },
   {
-    title: '11. Contact Us',
-    body: 'Questions about these Terms? Reach out to our support team through the in-app help section. This concludes the dummy Terms and Conditions document. Thank you for reading all the way to the end.',
+    title: '11. Limitation of Liability',
+    body: `To the maximum extent permitted by law, WPT shall not be liable for any indirect, incidental, special, consequential, or punitive damages arising from your use of the Service.`,
+  },
+  {
+    title: '12. Governing Law',
+    body: `Placeholder — governing law and dispute resolution jurisdiction to be determined with legal counsel, based on WPT’s country of incorporation and target markets.`,
+  },
+  {
+    title: '13. Changes to These Terms',
+    body: `We may update these Terms from time to time. Material changes will be notified in-app before taking effect. Continued use of the Service after changes take effect constitutes acceptance.`,
+  },
+  {
+    title: '14. Contact',
+    body: `Placeholder — insert WPT’s legal/support contact details once established.`,
+  },
+  {
+    part: 'Part B - Privacy Policy',
+    title: '1. Introduction',
+    body: `This Privacy Policy explains what data White Pixel Technologies (“WPT”) collects through the App, why, and what rights you have over it. We’ve designed the Service around collecting as little as possible, consistent with its end-to-end encrypted design.`,
+  },
+  {
+    title: '2. Data We Collect',
+    body: `• Phone number — required for account creation and identification.
+• Profile information — name (required), profile photo (optional), about/status text (has a default value, editable).
+• Contact list matching — if you grant Contacts permission, your phone contacts are checked against our registered user database, using cryptographic hashing rather than uploading your raw contact list. Because phone numbers have a limited range of possible values, hashing provides strong but not absolute protection — it is a widely used, industry-standard technique for privacy-preserving contact discovery, though it does not offer the same guarantees as more advanced (and more resource-intensive) approaches some larger providers use. We consider this the right balance for the Service at its current stage and will revisit stronger techniques as the Service grows.
+• Device and technical data — device type, OS version, app version, and connection metadata necessary for message delivery and troubleshooting.
+• Message metadata — timestamps, sender/recipient identifiers, and delivery status, necessary to route encrypted messages. This does not include message content.
+• Reported content — only when you submit a report (see Terms Section 7), and only from your own device’s already-decrypted view.`,
+  },
+  {
+    title: '3. Data We Do Not Collect',
+    body: `• Message content — text, voice notes, photos, videos, and documents are end-to-end encrypted using the Signal Protocol. WPT cannot read this content in normal operation.
+• We do not retain message or media content on our servers beyond active delivery (immediate deletion on delivery; 30-day maximum for undelivered messages).
+• We do not use message content for advertising, profiling, or any automated analysis, because we cannot access it.`,
+  },
+  {
+    title: '4. How We Use Data',
+    body: `• To provide and operate the Service (account creation, message routing, contact discovery).
+• To maintain security (e.g., detecting and preventing abuse, enforcing the reporting/enforcement process in Section 7 of the Terms).
+• To communicate with you about your account (e.g., OTP codes, security notices such as new-device login alerts).
+• We do not sell your personal data to third parties, and we do not use your data for third-party advertising.`,
+  },
+  {
+    title: '5. Legal Bases for Processing (where applicable, e.g., under GDPR)',
+    body: `• Contractual necessity — processing your phone number and account data to provide the Service you’ve signed up for.
+• Legitimate interest — security, fraud prevention, and abuse reporting.
+• Consent — where required, e.g., for optional permissions like Contacts, Notifications, Microphone, Camera, and Photos/Files access, all of which can be declined or revoked at any time.`,
+  },
+  {
+    title: '6. Data Sharing',
+    body: `• We do not sell personal data.
+• Reported content (Section 7 of the Terms) is accessible only to WPT’s internal review process.
+• We may disclose data if legally compelled by a valid law enforcement request, to the extent we hold any relevant data (which, for message content, is limited to voluntarily reported content already described above).`,
+  },
+  {
+    title: '7. Data Retention',
+    body: `• Message/media content (server-side): Deleted immediately on successful delivery; max 30 days if undelivered
+• Reported content (evidence): Up to 30 days from submission, then deleted
+• Account/profile data: Until account deletion
+• Deleted account — number reuse: 48-hour cooldown before the same number can register a new account
+• Local device backup (optional): Stored at your own discretion, outside WPT’s control; password-protected with no recovery if forgotten,`,
+  },
+  {
+    title: '8. Your Rights',
+    body: `Depending on your jurisdiction, you may have rights including:
+• Access — request a copy of the personal data we hold about you.
+• Rectification — correct inaccurate profile data directly in-app.
+• Erasure — delete your account and associated data at any time via the app. Once deleted, this is permanent and cannot be recovered by WPT.
+• Portability — export your local message history via the in-app encrypted backup feature.
+• Objection/restriction — object to certain processing, e.g., by declining optional permissions.
+• Non-discrimination (California residents, CCPA/CPRA) — we will not deny you service for exercising your privacy rights.`,
+  },
+  {
+    title: '9. International Data Transfers',
+    body: `As a global service using managed free-tier infrastructure providers, your data may be processed in countries other than your own.`,
+  },
+  {
+    title: '10. Children’s Privacy',
+    body: `The Service is not directed at children under 16. We do not knowingly collect data from children under this age. See Terms Section 2 regarding eligibility.`,
+  },
+  {
+    title: '11. Security',
+    body: `We use the Signal Protocol to provide end-to-end encryption for message content. Encryption keys are generated and stored on your device (and, for Web, in your browser client) — WPT does not hold your private keys.`,
+  },
+  {
+    title: '12. Web Client Data',
+    body: `The Web client does not use advertising trackers or third-party analytics cookies. Only data strictly necessary for the Service to function (session/link state) is stored locally in your browser.
+
+Your encryption keys for the Web client are generated and stored locally in your browser rather than in dedicated secure hardware (unlike our mobile apps, which use your device’s built-in secure hardware where available). This is standard practice among browser-based encrypted messaging clients. We recommend keeping your browser and operating system up to date and avoiding use on shared or public computers.`,
+  },
+  {
+    title: '13. Changes to This Policy',
+    body: `We may update this Privacy Policy from time to time. Material changes will be notified in-app before taking effect.`,
+  },
+  {
+    title: '14. Contact',
+    body: `Placeholder — insert WPT’s privacy/data protection contact details once established.`,
   },
 ];
 
 const SCROLL_END_THRESHOLD = 24;
 
 export default function LegalAcceptanceScreen() {
-  const [accepted, setAccepted] = useState(false);
   const [hasReadTerms, setHasReadTerms] = useState(false);
+  const [accepted, setAccepted] = useState(false);
   const [viewportH, setViewportH] = useState(0);
   const [contentH, setContentH] = useState(0);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const params = useLocalSearchParams<{ phoneNumber?: string; displayPhone?: string }>();
+  const pendingPhoneNumber = typeof params.phoneNumber === 'string' ? params.phoneNumber : '';
+  const pendingDisplayPhone = typeof params.displayPhone === 'string' ? params.displayPhone : '';
+  const hasPendingFlow = pendingPhoneNumber.length > 0;
 
   const goBack = useCallback(() => {
     router.back();
@@ -97,9 +239,35 @@ export default function LegalAcceptanceScreen() {
     return () => sub.remove();
   }, [goBack]);
 
-  const handleContinue = () => {
-    if (!accepted) return;
-    router.push('/phone-entry');
+  const handleAgree = async () => {
+    if (!hasReadTerms || isSaving) return;
+    setIsSaving(true);
+    try {
+      if (hasPendingFlow) {
+        await Promise.all([
+          onboardingApi.acceptLegal(pendingPhoneNumber),
+          onboardingApi.sendOtp({ phoneNumber: pendingPhoneNumber }),
+        ]);
+      }
+
+      const userId = hasPendingFlow
+        ? null
+        : await SecureStore.getItemAsync('userId');
+      router.replace(
+        resolveLegalAcceptResult({
+          phoneNumber: hasPendingFlow ? pendingPhoneNumber : '',
+          displayPhone: hasPendingFlow ? pendingDisplayPhone : '',
+          hasSession: Boolean(userId),
+        }),
+      );
+    } catch {
+      Alert.alert(
+        'Error',
+        'Could not continue. Please try again.',
+      );
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleScroll = useCallback(
@@ -124,10 +292,6 @@ export default function LegalAcceptanceScreen() {
     setAccepted((prev) => !prev);
   };
 
-  const hint = !hasReadTerms
-    ? 'Scroll to the end of the terms to unlock the checkbox.'
-    : null;
-
   return (
     <View style={styles.root}>
       <View style={styles.top}>
@@ -145,11 +309,13 @@ export default function LegalAcceptanceScreen() {
       <View style={styles.body}>
         <View style={styles.header}>
           <Text style={styles.title}>Before we continue</Text>
-          <Text style={styles.sub}>Please review and accept our policies to proceed.</Text>
+          <Text style={styles.sub}>
+            Please review our Terms and Conditions and Privacy Policy to proceed.
+          </Text>
         </View>
 
         <View style={styles.listHeader}>
-          <Text style={styles.cardTitle}>Terms &amp; Conditions</Text>
+          <Text style={styles.cardTitle}>Terms and Conditions & Privacy Policy</Text>
         </View>
 
         <ScrollView
@@ -170,18 +336,21 @@ export default function LegalAcceptanceScreen() {
           indicatorStyle="white"
           nestedScrollEnabled
         >
-          {TERMS_SECTIONS.map((section) => (
-            <View key={section.title} style={styles.section}>
+          {LEGAL_SECTIONS.map((section, index) => (
+            <View key={`${section.part ?? ''}-${index}-${section.title}`} style={styles.section}>
+              {section.part ? <Text style={styles.partTitle}>{section.part}</Text> : null}
               <Text style={styles.sectionTitle}>{section.title}</Text>
               <Text style={styles.sectionBody}>{section.body}</Text>
             </View>
           ))}
-          <Text style={styles.endMark}>— End of Terms —</Text>
+          <Text style={styles.endMark}>
+            - End of Terms and Conditions & Privacy Policy ({LEGAL_DOCUMENT_VERSION}) -
+          </Text>
         </ScrollView>
 
-        {hint ? (
+        {!hasReadTerms ? (
           <Text style={styles.hint} accessibilityLiveRegion="polite">
-            {hint}
+            Scroll to the end of the Terms and Privacy Policy to continue.
           </Text>
         ) : null}
 
@@ -197,19 +366,20 @@ export default function LegalAcceptanceScreen() {
             {accepted ? <Text style={styles.checkmark}>✓</Text> : null}
           </View>
           <Text style={styles.checkboxText}>
-            I have read and accept the Terms &amp; Conditions
+            I have read and accept the Terms & Conditions and Privacy Policy
           </Text>
         </Pressable>
 
         <View style={styles.bottomSection}>
           <Pressable
-            style={[styles.btn, !accepted && styles.btnDisabled]}
-            onPress={handleContinue}
-            disabled={!accepted}
+            style={[styles.btn, (!hasReadTerms || !accepted || isSaving) && styles.btnDisabled]}
+            onPress={handleAgree}
+            disabled={!hasReadTerms || !accepted || isSaving}
             accessibilityRole="button"
-            accessibilityState={{ disabled: !accepted }}
+            accessibilityLabel="I agree, I am 16+"
+            accessibilityState={{ disabled: !hasReadTerms || !accepted || isSaving }}
           >
-            <Text style={styles.btnText}>Continue</Text>
+            <Text style={styles.btnText}>I agree, I am 16+</Text>
           </Pressable>
         </View>
       </View>
@@ -220,6 +390,7 @@ export default function LegalAcceptanceScreen() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+    backgroundColor: C.bg,
   },
   top: {
     flexDirection: 'row',
@@ -274,6 +445,15 @@ const styles = StyleSheet.create({
   },
   section: {
     marginBottom: 14,
+  },
+  partTitle: {
+    color: C.text,
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: '700',
+    marginTop: 6,
+    marginBottom: 12,
+    fontFamily: Fonts.heading,
   },
   sectionTitle: {
     color: C.accent,
@@ -355,8 +535,7 @@ const styles = StyleSheet.create({
     color: C.bg,
     fontWeight: '700',
     fontSize: 15,
-    letterSpacing: 1,
-    textTransform: 'uppercase',
+    letterSpacing: 0.5,
     fontFamily: Fonts.bodyMedium,
   },
 });

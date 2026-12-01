@@ -20,10 +20,6 @@ import { onboardingApi } from '@/api/onboardingApi';
 import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import { Platform, AppState, AppStateStatus } from 'react-native';
-import { getOrCreateDeviceId } from '@/lib/device-identity';
-import { SessionPoller } from '@/lib/session-policy';
-
-const POLL_INTERVAL_MS = 30_000;
 
 const getDeviceName = (): string => {
   const platform = Platform.OS === 'ios' ? 'iPhone' : 'Android';
@@ -96,9 +92,14 @@ export const useSession = () => {
       if (storedUserId && storedDeviceId && storedAccessToken) {
         setUserId(storedUserId);
         setDeviceId(storedDeviceId);
-        setDisplayPhone(await SecureStore.getItemAsync('displayPhone'));
-        const isValid = await validateSession(storedDeviceId);
-        if (isValid) setIsAuthenticated(true);
+        const storedDisplayPhone = await SecureStore.getItemAsync('displayPhone');
+        if (storedDisplayPhone) setDisplayPhone(storedDisplayPhone);
+        const alive = await validateSession(storedDeviceId);
+        // A stored session that validates is authenticated. Without this the
+        // app only learned it was logged in through createSession(), so a cold
+        // start with valid tokens looked signed-out to every consumer of this
+        // hook (including the force_logout socket).
+        if (alive) setIsAuthenticated(true);
       } else if (storedUserId || storedDeviceId) {
         await SecureStore.deleteItemAsync('userId');
         await SecureStore.deleteItemAsync('deviceId');
@@ -195,7 +196,13 @@ export const useSession = () => {
    */
   const createSession = async (newUserId: string) => {
     try {
-      const newDeviceId = await getOrCreateDeviceId();
+      // Reuse the device id the server issued at OTP verify. The server is the
+      // authority for device identity (devices.id is a uuid) and echoes it
+      // back; only mint a placeholder when this install has none yet.
+      const requestedDeviceId =
+        deviceId ??
+        (await SecureStore.getItemAsync('deviceId')) ??
+        `device_${Date.now()}_${Math.random().toString(36).substring(7)}`;
       const deviceName = getDeviceName();
       const platform = Platform.OS === 'ios' ? 'ios' : 'android';
 
@@ -205,11 +212,15 @@ export const useSession = () => {
       const result = await onboardingApi.handleLoginHandoff({
         refreshToken: refreshToken ?? '',
         deviceInfo: {
-          deviceId: newDeviceId,
+          deviceId: requestedDeviceId,
           deviceName,
           platform,
         },
       });
+
+      const newDeviceId = result.deviceId;
+
+      const newDeviceId = result.deviceId;
 
       loggedOutRef.current = false;
       const activeDeviceId = result.deviceId ?? newDeviceId;
@@ -248,6 +259,9 @@ export const useSession = () => {
     router.replace('/phone-entry');
   };
 
+  /** Re-read SecureStore and re-validate — call after a login writes tokens. */
+  const refreshSession = initializeSession;
+
   return {
     isLoading,
     isAuthenticated,
@@ -261,5 +275,6 @@ export const useSession = () => {
     checkSession,
     logout,
     silentLogout,
+    refreshSession,
   };
 };

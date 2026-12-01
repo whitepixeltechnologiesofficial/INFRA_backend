@@ -10,6 +10,7 @@
  * creates N pending_messages rows — one per recipient_device_id.
  */
 
+import { MAX_TEXT_CIPHERTEXT_HEX } from "@wpt/shared";
 import { Router, type Request, type Response } from "express";
 import { eq, and, or, isNull, isNotNull, gt, inArray, sql } from "drizzle-orm";
 import { getDb } from "../db/index.js";
@@ -28,8 +29,7 @@ import {
 } from "../db/message-status.js";
 import { phoneHash } from "../utils/phone-hash.js";
 import { pushToDevice } from "../ws/socket-registry.js";
-import { pushTokens } from "../db/push-tokens-schema.js";
-import { sendExpoPush } from "../push/expo-push.js";
+import { groupRowStillDeliverable, handleGroupSend } from "./relay-group.js";
 
 const router: Router = Router();
 
@@ -103,16 +103,28 @@ export async function blockedPartnerHashes(
   return partners;
 }
 
-/** Strict hex ciphertext validation — reject silently-truncated garbage. */
-function isValidHexCiphertext(v: unknown): v is string {
+const DEFAULT_MAX_CIPHERTEXT_HEX = 200_000; // non-text types: ~100 KB binary
+
+/** Max hex length allowed for a ciphertext, by message type (BE-5.4). */
+export function maxCiphertextHex(msgType: string): number {
+  return msgType === "text" ? MAX_TEXT_CIPHERTEXT_HEX : DEFAULT_MAX_CIPHERTEXT_HEX;
+}
+
+/** True when a TEXT ciphertext is over the cap. Caller answers 413 MESSAGE_TOO_LONG. */
+export function isOversizedTextCiphertext(v: unknown, msgType: string): boolean {
+  return msgType === "text" && typeof v === "string" && v.length > MAX_TEXT_CIPHERTEXT_HEX;
+}
+
+/** Strict hex ciphertext validation, reject silently-truncated garbage. */
+export function isValidHexCiphertext(v: unknown, maxHex = DEFAULT_MAX_CIPHERTEXT_HEX): v is string {
   if (typeof v !== "string" || !v) return false;
   if (v.length % 2 !== 0) return false;
-  if (v.length > 200_000) return false; // ~100 KB binary, matches 100kb body cap
+  if (v.length > maxHex) return false;
   return /^[0-9a-fA-F]+$/.test(v);
 }
 
 /** Whether a message is addressed to a given user (user fan-out OR device ownership). */
-function isAddressedToUser(authUserId: string): ReturnType<typeof sql> {
+export function isAddressedToUser(authUserId: string): ReturnType<typeof sql> {
   return or(
     eq(pendingMessages.recipientUserId, authUserId),
     sql`EXISTS (SELECT 1 FROM devices WHERE devices.id = ${pendingMessages.recipientDeviceId} AND devices.user_id = ${authUserId})`,
@@ -135,7 +147,8 @@ function isAddressedToUser(authUserId: string): ReturnType<typeof sql> {
 //   ciphertext?: string,              // hex, same blob to every targeted device
 //   recipientUserId?: string,         //   -> one row per active device of that user
 //   recipientDeviceId?: string,       //   -> one row for that device
-//   recipientGroupId?: string,        //   -> rejected until BE-5.7
+//   recipientGroupId?: string,        //   -> BE-5.7 group fan-out (ciphertext + clientMessageId required;
+//                                     //      see routes/relay-group.ts). Response differs: recipientCount, statuses[].
 // }
 //
 // Response: { success, duplicate, count, rows: [{ id, recipientDeviceId, pushed }], status? }
@@ -209,10 +222,38 @@ router.post("/send", async (req: Request, res: Response) => {
       return;
     }
 
-    // Group sends were unreachable before (the exactly-one rule above conflicts with
-    // the group row needing a relay device) and real fan-out is BE-5.7. Reject explicitly.
+    // BE-5.7: group fan-out. One ciphertext (Sender Key) is queued for every device of every
+    // current member; per-recipient status rows are created. See routes/relay-group.ts.
     if (recipientGroupId) {
-      res.status(400).json({ error: "GROUP_SEND_NOT_IMPLEMENTED", message: "Group fan-out is BE-5.7" });
+      if (typeof recipientGroupId !== "string" || !UUID_RE.test(recipientGroupId)) {
+        res.status(400).json({ error: "INVALID_GROUP_ID" });
+        return;
+      }
+      if (!clientMessageId) {
+        // Per-recipient status is keyed by it; without it a group send could not be tracked or retried.
+        res.status(400).json({ error: "CLIENT_MESSAGE_ID_REQUIRED" });
+        return;
+      }
+            if (isOversizedTextCiphertext(ciphertext, msgType)) {
+        res.status(413).json({ error: "MESSAGE_TOO_LONG" });
+        return;
+      }
+      if (!isValidHexCiphertext(ciphertext, maxCiphertextHex(msgType))) {
+        res.status(400).json({ error: "ciphertext must be non-empty hex (even length, within the size limit)" });
+        return;
+      }
+      
+      await handleGroupSend({
+        res,
+        db,
+        authUserId,
+        authDeviceId,
+        groupId: recipientGroupId,
+        clientMessageId,
+        ciphertext: Buffer.from(ciphertext, "hex"),
+        messageType: msgType,
+        expiresAt: new Date(Date.now() + MESSAGE_TTL_MS),
+      });
       return;
     }
 
@@ -227,7 +268,11 @@ router.post("/send", async (req: Request, res: Response) => {
       }
       const seen = new Set<string>();
       for (const r of recipients) {
-        if (!r || typeof r.deviceId !== "string" || !UUID_RE.test(r.deviceId) || !isValidHexCiphertext(r.ciphertext)) {
+                if (r && isOversizedTextCiphertext(r.ciphertext, msgType)) {
+          res.status(413).json({ error: "MESSAGE_TOO_LONG" });
+          return;
+        }
+        if (!r || typeof r.deviceId !== "string" || !UUID_RE.test(r.deviceId) || !isValidHexCiphertext(r.ciphertext, maxCiphertextHex(msgType))) {
           res.status(400).json({ error: "each recipient needs deviceId (uuid) and hex ciphertext" });
           return;
         }
@@ -267,8 +312,12 @@ router.post("/send", async (req: Request, res: Response) => {
         ciphertext: Buffer.from(r.ciphertext!, "hex"),
       }));
     } else {
-      if (!isValidHexCiphertext(ciphertext)) {
-        res.status(400).json({ error: "ciphertext must be non-empty hex (even length, <= 200000 chars)" });
+            if (isOversizedTextCiphertext(ciphertext, msgType)) {
+        res.status(413).json({ error: "MESSAGE_TOO_LONG" });
+        return;
+      }
+      if (!isValidHexCiphertext(ciphertext, maxCiphertextHex(msgType))) {
+        res.status(400).json({ error: "ciphertext must be non-empty hex (even length, within the size limit)" });
         return;
       }
       const blob = Buffer.from(ciphertext, "hex");
@@ -481,6 +530,7 @@ router.post("/poll", async (req: Request, res: Response) => {
         createdAt: pendingMessages.createdAt,
         expiresAt: pendingMessages.expiresAt,
         clientMessageId: pendingMessages.clientMessageId,
+        recipientGroupId: pendingMessages.recipientGroupId,
         senderPhone: users.phoneNumber,
       })
       .from(pendingMessages)
@@ -491,14 +541,20 @@ router.post("/poll", async (req: Request, res: Response) => {
           eq(pendingMessages.recipientDeviceId, targetDevice),
           isNull(pendingMessages.deliveredAt),
           gt(pendingMessages.expiresAt, new Date()),
-          eq(pendingMessages.recipientUserId, authUserId),
+          // 1:1 rows carry the recipient user id; BE-5.7 group rows carry only the group id,
+          // so ownership is checked through the device (same helper /relay/ack uses).
+          isAddressedToUser(authUserId),
+          // A member removed from the group after the send no longer receives its queued copy.
+          groupRowStillDeliverable(),
         ),
       )
       .orderBy(pendingMessages.createdAt);
 
     // DB-2.4: drop messages whose sender is a blocked partner (either direction),
     // so a blocked user's messages are never delivered to the recipient.
+    // PRD 19.8: blocking does not apply inside shared groups, so group rows are kept.
     const visible = rows.filter((r) => {
+      if (r.recipientGroupId) return true;
       if (!r.senderPhone) return true;
       return !blockedPartners.has(phoneHash(r.senderPhone));
     });
@@ -513,6 +569,7 @@ router.post("/poll", async (req: Request, res: Response) => {
         createdAt: r.createdAt,
         expiresAt: r.expiresAt,
         clientMessageId: r.clientMessageId,
+        groupId: r.recipientGroupId,
       })),
     });
 
@@ -569,6 +626,9 @@ router.post("/ack", async (req: Request, res: Response) => {
               senderDeviceId: row.senderDeviceId,
               clientMessageId: row.clientMessageId,
               to: "delivered",
+              // BE-5.7: a group message has one status row per recipient; only the acking
+              // member's row moves. (Equal to the sole recipient for a 1:1 message.)
+              recipientUserId: authUserId,
             })
           : null;
       return { updated: row, status: changed };

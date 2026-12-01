@@ -109,21 +109,24 @@ function findProfileByPhone(phoneNumber: string): MockProfile | undefined {
 export type SendOtpParams = { phoneNumber: string };
 export type SendOtpResult = { success: true };
 
-export type VerifyOtpParams = { phoneNumber: string; code: string; deviceId?: string };
+export type DevicePlatform = 'ios' | 'android' | 'web';
+
+export type VerifyOtpParams = {
+  phoneNumber: string;
+  code: string;
+  /**
+   * Optional client description of the device. The server still owns
+   * `deviceId` (devices.id is a uuid) and returns the authoritative value in
+   * the success payload; this block only supplies platform/identity hints so
+   * the server does not have to guess "android" for everyone (LOGIN-3.7).
+   */
+  deviceInfo?: {
+    platform?: DevicePlatform;
+    identityPublicKey?: string;
+  };
+};
 export type VerifyOtpResult =
-  | {
-      status: 'success';
-      routing: 'chats' | 'profile_setup';
-      accessToken: string;
-      refreshToken: string;
-      userId: string;
-      sessionId: string;
-      deviceId: string;
-      // ONB-1.7: number of previously active sessions revoked by this login.
-      // 0 = first login (or no other active devices); >0 = this is a new-device
-      // (or re-) login that silently cut off other devices.
-      previousDevicesLoggedOut: number;
-    }
+  | { status: 'success'; routing: 'chats' | 'profile_setup'; accessToken: string; refreshToken: string; userId: string; sessionId: string; deviceId: string }
   | { status: 'wrong_code'; attemptsRemaining: number }
   | { status: 'locked_out'; secondsRemaining: number }
   | { status: 'attempts_exhausted' }
@@ -186,6 +189,7 @@ export type LoginHandoffResult = {
   sessionId: string;
   accessToken: string;
   refreshToken: string;
+  deviceId: string;
   message: string;
   deviceId: string;
   previousDevicesLoggedOut: number;
@@ -233,112 +237,8 @@ export const onboardingApi = {
     return { success: true };
   },
 
-  async verifyOtp({ phoneNumber, code, deviceId }: VerifyOtpParams): Promise<VerifyOtpResult> {
-    if (IS_BACKEND_MODE) {
-      return getBackendClient().verifyOtp({ phoneNumber, code, deviceId });
-    }
-    await delay(400);
-
-    const existing = getOtpSession(phoneNumber);
-    if (!existing) {
-      throw Object.assign(new Error('NO_ACTIVE_SESSION'), { status: 404 });
-    }
-
-    const session = { ...existing };
-
-    if (!session.legalAccepted) {
-      throw Object.assign(new Error('LEGAL_NOT_ACCEPTED'), { status: 403 });
-    }
-
-    if (session.lockedUntil && now() < session.lockedUntil) {
-      return {
-        status: 'locked_out',
-        secondsRemaining: Math.ceil((session.lockedUntil - now()) / 1000),
-      };
-    }
-
-    if (now() - session.sentAt > OTP_EXPIRY_MS) {
-      otpSessions.delete(phoneNumber);
-      return { status: 'expired' };
-    }
-
-    // SEC (4th-attempt rule): once the 3 allowed attempts are used, a further
-    // attempt — even with the correct code — must NOT succeed until the lockout
-    // has fully elapsed. This is enforced on the authoritative (mock API) layer,
-    // not only by disabling UI inputs.
-    if (session.attemptsUsed >= MAX_ATTEMPTS) {
-      if (session.lockedUntil && now() < session.lockedUntil) {
-        return {
-          status: 'locked_out',
-          secondsRemaining: Math.ceil((session.lockedUntil - now()) / 1000),
-        };
-      }
-      // Lockout expired but attempts still exhausted → remain blocked.
-      return { status: 'attempts_exhausted' };
-    }
-
-    if (code === session.code) {
-      otpSessions.delete(phoneNumber);
-
-      const resolvedDeviceId =
-        deviceId ?? `device_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-      const displayPhone = session.phoneNumber;
-
-      // Mock keeps a stable per-phone user identity so a re-login of the same
-      // number resolves to the same account (matches the real backend, which
-      // keys users by phone). Device/session revocation is NOT simulated here —
-      // genuine multi-device state requires the shared backend (IS_BACKEND_MODE).
-      let userId = mockUserIdsByPhone.get(displayPhone);
-      if (!userId) {
-        userId = `user_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        mockUserIdsByPhone.set(displayPhone, userId);
-      }
-
-      const userSessions = mockUserSessionsByUser.get(userId);
-      const previousDevicesLoggedOut =
-        userSessions && userSessions.length > 0 ? userSessions.length : 0;
-
-      const sessionId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      if (!mockUserSessionsByUser.has(userId)) {
-        mockUserSessionsByUser.set(userId, []);
-      }
-      mockUserSessionsByUser.get(userId)!.push({ sessionId, deviceId: resolvedDeviceId });
-
-      const existing = findProfileByPhone(displayPhone);
-
-      // Pre-registered users already have a profile → go straight to Chats.
-      const routing: 'chats' | 'profile_setup' =
-        existing || REGISTERED_NUMBERS.has(displayPhone) ? 'chats' : 'profile_setup';
-
-      return {
-        status: 'success',
-        routing,
-        accessToken: issueToken(),
-        refreshToken: issueToken(),
-        userId,
-        sessionId,
-        deviceId: resolvedDeviceId,
-        previousDevicesLoggedOut,
-      };
-    }
-
-    // Wrong code — increment attempts for THIS phone's session only.
-    const mutable = otpSessions.get(phoneNumber)!;
-    mutable.attemptsUsed += 1;
-    const attemptsRemaining = MAX_ATTEMPTS - mutable.attemptsUsed;
-
-    if (attemptsRemaining <= 0) {
-      // 3rd wrong attempt → start the 30-second lockout (per-phone). Return
-      // `locked_out` so the OTP screen renders a live countdown with the input
-      // disabled (matches the PRD's visible-lockout UI).
-      mutable.lockedUntil = now() + LOCKOUT_MS;
-      return {
-        status: 'locked_out',
-        secondsRemaining: Math.ceil(LOCKOUT_MS / 1000),
-      };
-    }
-
-    return { status: 'wrong_code', attemptsRemaining };
+  async verifyOtp({ phoneNumber, code, deviceInfo }: VerifyOtpParams): Promise<VerifyOtpResult> {
+    return apiPost<VerifyOtpResult>('/otp/verify', { phoneNumber, code, deviceInfo });
   },
 
   async checkExistingUser({ phoneNumber }: CheckExistingUserParams): Promise<CheckExistingUserResult> {
