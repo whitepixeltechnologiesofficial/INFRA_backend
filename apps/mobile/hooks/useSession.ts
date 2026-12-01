@@ -11,7 +11,6 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { onboardingApi } from '@/api/onboardingApi';
-import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import { Platform, AppState, AppStateStatus } from 'react-native';
 
@@ -102,7 +101,7 @@ export const useSession = () => {
     }
   };
 
-  /** Silent logout — clear all local state, navigate to phone-entry. */
+  /** Silent logout — clear all local state; AuthGate handles navigation. */
   const silentLogout = async () => {
     setSessionValid(false);
     setSessionMessage('Logged in on another device');
@@ -115,7 +114,6 @@ export const useSession = () => {
     setUserId(null);
     setDeviceId(null);
     setDisplayPhone(null);
-    router.replace('/phone-entry');
   };
 
   const checkSession = async () => {
@@ -180,7 +178,6 @@ export const useSession = () => {
     setDeviceId(null);
     setDisplayPhone(null);
     setSessionValid(false);
-    router.replace('/phone-entry');
   };
 
   /** Re-read SecureStore and re-validate — call after a login writes tokens. */

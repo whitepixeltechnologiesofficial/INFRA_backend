@@ -69,37 +69,17 @@ check("remote WITH sslmode=require is accepted (warns, no CA)", () => {
   void pool.end();
 });
 
-<<<<<<< HEAD
-// pg rebuilds its config with Object.assign({}, config, parse(connectionString)),
-// so an sslmode left in the URL overrides the ssl option createPool decides on.
-// pg-connection-string >= 2.14 maps require/prefer/verify-ca onto verify-full,
-// which is what turned an encrypted-but-unverified pool into a hard boot failure
-// with "self-signed certificate in certificate chain".
-check("sslmode in the URL cannot re-enable verification behind our back", () => {
-  const pool = createPool({ connectionString: REMOTE + "?sslmode=require" });
-  const ssl = pool.options.ssl as { rejectUnauthorized: boolean };
-  assert.equal(ssl.rejectUnauthorized, false);
-  void pool.end();
-});
-
-check("sslmode=verify-full without a CA verifies against the system trust store", () => {
+check("sslmode is removed before pg parses the URL (CA config is not overridden)", () => {
+  const pem = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----";
+  process.env.DATABASE_CA_CERT = pem;
   const pool = createPool({ connectionString: REMOTE + "?sslmode=verify-full" });
-  assert.equal(pool.options.ssl, true);
-  void pool.end();
-});
-
-check("DATABASE_CA_CERT PEM turns verification on", () => {
-  process.env.DATABASE_CA_CERT = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----";
-  const pool = createPool({ connectionString: REMOTE + "?sslmode=require" });
-  const ssl = pool.options.ssl as { rejectUnauthorized: boolean; ca: string };
-  assert.equal(ssl.rejectUnauthorized, true);
-  assert.ok(ssl.ca.includes("BEGIN CERTIFICATE"));
+  const options = pool.options;
+  assert.equal(new URL(options.connectionString!).searchParams.has("sslmode"), false);
+  assert.deepEqual(options.ssl, { ca: pem, rejectUnauthorized: true });
   delete process.env.DATABASE_CA_CERT;
   void pool.end();
 });
 
-=======
->>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
 check("localhost WITHOUT sslmode is accepted (plaintext allowed locally)", () => {
   const pool = createPool({ connectionString: LOCAL });
   assert.equal(typeof pool.query, "function");

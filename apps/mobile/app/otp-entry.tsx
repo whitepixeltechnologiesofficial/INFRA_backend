@@ -2,7 +2,7 @@
 import { onboardingApi } from '@/api/onboardingApi';
 import { useSessionContext } from '@/providers/SessionProvider';
 import { useKeyboardHeight } from '@/hooks/use-keyboard-height';
-import { requireLegalAccepted } from '@/lib/legal-acceptance';
+import { LOGIN_HERE_ALERT } from '@/lib/session-alerts';
 import { Ionicons } from '@expo/vector-icons';
 import { parsePhoneNumberFromString } from 'libphonenumber-js/mobile';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -62,6 +62,7 @@ export default function OtpEntryScreen() {
   const keyboardHeight = useKeyboardHeight();
   const shake = useRef(new Animated.Value(0)).current;
   const inputRefs = useRef<(TextInput | null)[]>([]);
+  const programmaticFocusRef = useRef(false);
 
   const OTP = otp.join('');
   const expired = expirySeconds <= 0;
@@ -96,22 +97,6 @@ export default function OtpEntryScreen() {
       return () => clearInterval(timer);
     }
   }, [expirySeconds, expired]);
-
-  // --- Legal gate ---
-  // OTP entry can be reached via a restored stack or deep link; bounce back to
-  // acceptance unless it was durably recorded.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const legalAccepted = await requireLegalAccepted();
-      if (!cancelled && !legalAccepted) {
-        router.replace('/legal-acceptance');
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   // --- Shake animation ---
   const runShake = useCallback(() => {
@@ -168,14 +153,20 @@ export default function OtpEntryScreen() {
           // connect until an app restart. Re-read state from storage now.
           await refreshSession();
 
-          if (result.routing === 'chats') {
-            router.replace('/(tabs)');
-          } else {
-            router.replace({
-              pathname: '/profile-setup',
-              params: { phoneNumber, displayPhone },
-            });
-          }
+          const continueAfterLogin = () => {
+            if (result.routing === 'chats') {
+              router.replace('/(tabs)');
+            } else {
+              router.replace({
+                pathname: '/profile-setup',
+                params: { phoneNumber, displayPhone },
+              });
+            }
+          };
+
+          Alert.alert(LOGIN_HERE_ALERT.title, LOGIN_HERE_ALERT.message, [
+            { text: LOGIN_HERE_ALERT.button, onPress: continueAfterLogin },
+          ]);
         } else if (result.status === 'wrong_code') {
           const remaining = result.attemptsRemaining;
           setError(`Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} left.`);
@@ -208,23 +199,56 @@ export default function OtpEntryScreen() {
   );
 
   // --- OTP input handlers ---
+  const focusInput = (index: number) => {
+    programmaticFocusRef.current = true;
+    const input = inputRefs.current[index];
+    input?.focus();
+    input?.setSelection(0, 1);
+    setTimeout(() => {
+      programmaticFocusRef.current = false;
+    }, 0);
+  };
+
   const focusFirstEmpty = () => {
     const idx = otp.findIndex((digit) => digit === '');
-    inputRefs.current[idx === -1 ? 0 : idx]?.focus();
+    focusInput(idx === -1 ? 0 : idx);
+  };
+
+  const handleFocus = () => {
+    if (programmaticFocusRef.current) return;
+    focusFirstEmpty();
+  };
+
+  const handlePress = () => {
+    setTimeout(focusFirstEmpty, 0);
+  };
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      programmaticFocusRef.current = true;
+      inputRefs.current[0]?.focus();
+      inputRefs.current[0]?.setSelection(0, 1);
+      programmaticFocusRef.current = false;
+    }, 100);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const clearLastFilled = () => {
+    const lastFilled = otp.reduce((last, digit, i) => (digit ? i : last), -1);
+    if (lastFilled < 0) return;
+
+    const cleared = [...otp];
+    cleared[lastFilled] = '';
+    setOtp(cleared);
+    setError('');
+    focusInput(lastFilled);
   };
 
   const handleOtpChange = (text: string, index: number) => {
     const cleaned = text.replace(/\D/g, '');
 
-    // Clearing a box must be honoured: with maxLength=1 a filled box rejects
-    // any re-typed digit, so ignoring the empty string left a mistyped digit
-    // uncorrectable and forced a full resend.
     if (!cleaned) {
-      if (!otp[index]) return;
-      const cleared = [...otp];
-      cleared[index] = '';
-      setOtp(cleared);
-      setError('');
+      clearLastFilled();
       return;
     }
 
@@ -241,17 +265,18 @@ export default function OtpEntryScreen() {
 
     if (pos > 0) {
       if (pos < BOXES) {
-        inputRefs.current[pos]?.focus();
+        focusInput(pos);
       } else if (next.every((d) => d !== '')) {
         verify(next.join(''));
       }
     }
   };
 
-  const handleKeyPress = (e: any, index: number) => {
-    if (e.nativeEvent.key === 'Backspace' && !otp[index] && index > 0) {
-      inputRefs.current[index - 1]?.focus();
-    }
+  const handleKeyPress = (e: any) => {
+    const key = e.nativeEvent.key ?? e.nativeEvent.keyValue;
+    if (key !== 'Backspace' && key !== 'Delete') return;
+
+    clearLastFilled();
   };
 
   // --- Resend OTP ---
@@ -272,9 +297,10 @@ export default function OtpEntryScreen() {
     } catch (e: any) {
       const code = e?.body?.error ?? e?.error ?? e?.message;
 
-      if (code === 'OTP_LOCKED_OUT') {
+      if (code === 'LOCKED_OUT' || code === 'OTP_LOCKED_OUT') {
+        const left = Number(e?.body?.secondsRemaining);
         setIsLocked(true);
-        setLockoutSeconds((prev) => (prev > 0 ? prev : 30));
+        setLockoutSeconds(Number.isFinite(left) && left > 0 ? Math.ceil(left) : 30);
         setError('Too many attempts. Try again shortly.');
         return;
       }
@@ -344,10 +370,11 @@ export default function OtpEntryScreen() {
                     error && !digit && styles.boxError,
                     (isLocked || isVerifying) && styles.boxDisabled,
                   ]}
-                  value={digit}
+                  value={digit || ' '}
                   onChangeText={(text) => handleOtpChange(text, index)}
-                  onKeyPress={(e) => handleKeyPress(e, index)}
-                  onPress={focusFirstEmpty}
+                  onKeyPress={(e) => handleKeyPress(e)}
+                  onFocus={handleFocus}
+                  onPress={handlePress}
                   keyboardType="number-pad"
                   textContentType="oneTimeCode"
                   autoComplete="sms-otp"

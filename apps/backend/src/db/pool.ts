@@ -119,12 +119,11 @@ export function createPool({ connectionString }: PoolOptions): pg.Pool {
     );
   }
 
+  const poolUrl = new URL(connectionString);
+  poolUrl.searchParams.delete("sslmode");
+
   return new Pool({
-<<<<<<< HEAD
-    connectionString: withoutSslMode(url),
-    ssl: ca ? { ca, rejectUnauthorized: true } : verifyServer ? true : { rejectUnauthorized: false },
-=======
-    connectionString,
+    connectionString: poolUrl.toString(),
     ssl: ca ? { ca, rejectUnauthorized: true } : { rejectUnauthorized: false },
 >>>>>>> ecafbf7a2704a35352c0fa87a1cfd698291f94fb
   });

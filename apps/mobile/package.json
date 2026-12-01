@@ -3,12 +3,12 @@
     "main": "expo-router/entry",
     "version": "1.0.0",
     "scripts": {
-        "start": "expo start",
+        "start": "node ./scripts/sync-backend-url.js && expo start",
         "reset-project": "node ./scripts/reset-project.js",
         "prebuild:android": "expo prebuild -p android",
-        "android": "expo run:android",
-        "ios": "expo run:ios",
-        "web": "expo start --web",
+        "android": "node ./scripts/sync-backend-url.js && expo run:android",
+        "ios": "node ./scripts/sync-backend-url.js && expo run:ios",
+        "web": "node ./scripts/sync-backend-url.js && expo start --web",
         "lint": "expo lint"
     },
     "dependencies": {
