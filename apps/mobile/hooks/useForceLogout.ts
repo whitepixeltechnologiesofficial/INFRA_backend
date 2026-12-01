@@ -3,23 +3,29 @@
 //
 // Connects to socket.io once the user has a valid session (userId + deviceId
 // in SecureStore). On receiving `force_logout` from the server (pushed after
-// a handoff transaction commits), clears all local session state, navigates
-// to phone-entry, and explains why.
+// a handoff transaction commits), it calls onForceLogout, which clears the
+// session SILENTLY. PRD 5.2/5.3: the old phone shows NO warning and goes back
+// to the SPLASH screen. The AuthGate in app/_layout.tsx does the navigation
+// as soon as the session becomes logged-out.
 //
 // SECURITY: Passes JWT access token in handshake auth so the server can
 // verify the connection belongs to a legitimate session.
 
 import { useEffect, useRef } from 'react';
-import { Alert } from 'react-native';
 import { io, type Socket } from 'socket.io-client';
 import * as SecureStore from 'expo-secure-store';
-import { router } from 'expo-router';
-import { FORCE_LOGOUT_ALERT } from '@/lib/session-alerts';
 
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL ?? 'http://localhost:4000';
 
-export function useForceLogout(userId: string | null, deviceId: string | null) {
+export function useForceLogout(
+  userId: string | null,
+  deviceId: string | null,
+  onForceLogout: () => Promise<void>,
+) {
   const socketRef = useRef<Socket | null>(null);
+  // Keep the latest callback without reconnecting the socket on every render.
+  const onForceLogoutRef = useRef(onForceLogout);
+  onForceLogoutRef.current = onForceLogout;
 
   useEffect(() => {
     if (!userId || !deviceId) return;
@@ -55,13 +61,8 @@ export function useForceLogout(userId: string | null, deviceId: string | null) {
         const currentDeviceId = await SecureStore.getItemAsync('deviceId');
         if (currentDeviceId !== deviceId) return;
 
-        await SecureStore.deleteItemAsync('userId');
-        await SecureStore.deleteItemAsync('deviceId');
-        await SecureStore.deleteItemAsync('accessToken');
-        await SecureStore.deleteItemAsync('refreshToken');
-
-        router.replace('/phone-entry');
-        Alert.alert(FORCE_LOGOUT_ALERT.title, FORCE_LOGOUT_ALERT.message);
+        // Silent: no Alert, no message. AuthGate sends the phone to splash.
+        await onForceLogoutRef.current();
       });
 
       socket.on('connect_error', (err) => {

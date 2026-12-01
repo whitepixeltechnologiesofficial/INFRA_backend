@@ -3,6 +3,7 @@ import { onboardingApi } from '@/api/onboardingApi';
 import { COUNTRIES, type Country } from '@/constants/countries';
 import { Fonts } from '@/constants/typography';
 import { useKeyboardHeight } from '@/hooks/use-keyboard-height';
+import { requireLegalAccepted } from '@/lib/legal-acceptance';
 import { Ionicons } from '@expo/vector-icons';
 import {
   AsYouType,
@@ -109,6 +110,14 @@ export default function PhoneEntryScreen() {
   const [query, setQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
+  // PRD 1.2 / 1.12 — nobody reaches the phone number step without first
+  // accepting ToS + Privacy v1.1 on the legal screen (also blocks deep links).
+  useEffect(() => {
+    requireLegalAccepted().then((ok) => {
+      if (!ok) router.replace('/legal-acceptance');
+    });
+  }, []);
+
   const keyboardHeight = useKeyboardHeight();
   const sheetY = useRef(new Animated.Value(0)).current;
 
@@ -180,6 +189,13 @@ export default function PhoneEntryScreen() {
 
   const handleContinue = async () => {
     if (!valid) {
+      return;
+    }
+
+    // Never record legal acceptance on the server unless the user really
+    // accepted on the legal screen.
+    if (!(await requireLegalAccepted())) {
+      router.replace('/legal-acceptance');
       return;
     }
 
