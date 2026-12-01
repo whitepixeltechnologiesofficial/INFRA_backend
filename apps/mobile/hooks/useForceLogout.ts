@@ -60,7 +60,7 @@ export function useForceLogout(userId: string | null, deviceId: string | null) {
         await SecureStore.deleteItemAsync('accessToken');
         await SecureStore.deleteItemAsync('refreshToken');
 
-        router.replace('/phone-entry');
+        router.replace('/');
         Alert.alert(FORCE_LOGOUT_ALERT.title, FORCE_LOGOUT_ALERT.message);
       });
 
