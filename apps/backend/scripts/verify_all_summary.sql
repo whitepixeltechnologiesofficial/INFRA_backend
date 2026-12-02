@@ -112,7 +112,6 @@ FROM (
                AND table_name IN ('test_reports','test_report_evidence')) = 2 THEN 'PASS' ELSE 'FAIL' END,
     (SELECT COALESCE(string_agg(table_name, ', ' ORDER BY table_name),'none') FROM information_schema.tables
      WHERE table_schema='public' AND table_name IN ('test_reports','test_report_evidence'))
-<<<<<<< HEAD
   UNION ALL SELECT 'R3.8',
     'report_evidence.metadata_snapshot jsonb, nullable (TAD S6.6) + test mirror',
     CASE WHEN (SELECT count(*) FROM information_schema.columns WHERE table_schema='public'
@@ -127,7 +126,6 @@ FROM (
                       ', ' ORDER BY table_name),'none') FROM information_schema.columns
      WHERE table_schema='public' AND column_name='metadata_snapshot'
        AND table_name IN ('report_evidence','test_report_evidence'))
-=======
   UNION ALL SELECT 'R3.6',
     'reports: reason_category(enum)/reported_group_id(uuid+FK)/evidence_expires_at(ts NOT NULL)',
     CASE WHEN (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='reports'
@@ -167,7 +165,6 @@ FROM (
     (SELECT COALESCE(string_agg(column_name || ':' || udt_name || CASE WHEN is_nullable='NO' THEN '!' ELSE '' END, ', ' ORDER BY ordinal_position),'no columns')
      FROM information_schema.columns WHERE table_schema='public' AND table_name='test_reports'
       AND column_name IN ('reason_category','reported_group_id','evidence_expires_at'))
->>>>>>> 8d39b32 (BE-R2.2: add reason_category, reported_group_id, evidence_expires_at to reports)
   -- --------------------------------------------------------------------- R4 -
   UNION ALL SELECT 'R4.1',
     'audit_log: dashboard_admin_id/report_id/action/acted_at',

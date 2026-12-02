@@ -135,7 +135,6 @@ SELECT 'R3.5' AS check_id,
 FROM information_schema.tables
 WHERE table_schema = 'public' AND table_name IN ('test_reports','test_report_evidence');
 
-<<<<<<< HEAD
 -- R3.8 ── BE-R2.3: report_evidence.metadata_snapshot jsonb (TAD S6.6) + test mirror
 SELECT 'R3.8' AS check_id,
        CASE WHEN count(*) FILTER (WHERE table_name = 'report_evidence'
@@ -154,7 +153,6 @@ FROM information_schema.columns
 WHERE table_schema = 'public'
   AND column_name = 'metadata_snapshot'
   AND table_name IN ('report_evidence','test_report_evidence');
-=======
 -- ── R3.6 ── 013 add_report_columns: new reports columns (enum/uuid+FK/timestamptz)
 SELECT 'R3.6' AS check_id,
        string_agg(column_name || ':' || udt_name ||
@@ -197,7 +195,6 @@ SELECT 'R3.7' AS check_id,
 FROM information_schema.columns
 WHERE table_schema='public' AND table_name='test_reports'
   AND column_name IN ('reason_category','reported_group_id','evidence_expires_at');
->>>>>>> 8d39b32 (BE-R2.2: add reason_category, reported_group_id, evidence_expires_at to reports)
 
 -- ---------------------------------------------------------------------------
 -- R4 ── DB-2.5-V  audit_log columns + moderation functions
