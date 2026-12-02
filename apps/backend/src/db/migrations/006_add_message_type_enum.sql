@@ -47,6 +47,14 @@ ALTER TABLE public.message_relay
     ALTER COLUMN message_type SET NOT NULL;
 
 -- 4. Add a named CHECK constraint for clarity in pg_catalog
-ALTER TABLE public.message_relay
-    ADD CONSTRAINT message_relay_message_type_check
-    CHECK (message_type IN ('text', 'image', 'video', 'audio', 'file', 'system'));
+-- (Guarded so this file is safe to run twice.)
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conname = 'message_relay_message_type_check') THEN
+        ALTER TABLE public.message_relay
+            ADD CONSTRAINT message_relay_message_type_check
+            CHECK (message_type IN ('text', 'image', 'video', 'audio', 'file', 'system'));
+    END IF;
+END
+$$;

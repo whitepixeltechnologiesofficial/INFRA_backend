@@ -278,14 +278,28 @@ ALTER TABLE public.audit_log
     ADD COLUMN IF NOT EXISTS dashboard_admin_id uuid,
     ADD COLUMN IF NOT EXISTS report_id uuid;
 
--- Step 2: migrate data from legacy columns.
-UPDATE public.audit_log
-    SET dashboard_admin_id = admin_id
-    WHERE dashboard_admin_id IS NULL AND admin_id IS NOT NULL;
+-- Steps 2 and 3 only run while the legacy columns still exist
+-- (safe to run twice).
+DO $$
+BEGIN
+    -- Step 2: migrate data from legacy columns.
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = 'audit_log'
+                 AND column_name = 'admin_id') THEN
+        UPDATE public.audit_log
+            SET dashboard_admin_id = admin_id
+            WHERE dashboard_admin_id IS NULL AND admin_id IS NOT NULL;
+    END IF;
 
--- Step 3: rename created_at to acted_at.
-ALTER TABLE public.audit_log
-    RENAME COLUMN created_at TO acted_at;
+    -- Step 3: rename created_at to acted_at.
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = 'audit_log'
+                 AND column_name = 'created_at') THEN
+        ALTER TABLE public.audit_log
+            RENAME COLUMN created_at TO acted_at;
+    END IF;
+END
+$$;
 
 -- Step 4: drop legacy columns now that data is migrated.
 ALTER TABLE public.audit_log
