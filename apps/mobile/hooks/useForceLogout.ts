@@ -17,7 +17,6 @@
 // the in-memory mock has no shared state and no socket server.
 
 import { useEffect, useRef } from 'react';
-import { Alert } from 'react-native';
 import { io, type Socket } from 'socket.io-client';
 import { router } from 'expo-router';
 import { FORCE_LOGOUT_ALERT } from '@/lib/session-alerts';
@@ -84,13 +83,8 @@ export function useForceLogout(
         const currentDeviceId = await SecureStore.getItemAsync('deviceId');
         if (currentDeviceId !== deviceId) return;
 
-        await SecureStore.deleteItemAsync('userId');
-        await SecureStore.deleteItemAsync('deviceId');
-        await SecureStore.deleteItemAsync('accessToken');
-        await SecureStore.deleteItemAsync('refreshToken');
-
-        router.replace('/phone-entry');
-        Alert.alert(FORCE_LOGOUT_ALERT.title, FORCE_LOGOUT_ALERT.message);
+        // Silent: no Alert, no message. AuthGate sends the phone to splash.
+        await onForceLogoutRef.current();
       });
 
       socket.on('connect_error', (err) => {

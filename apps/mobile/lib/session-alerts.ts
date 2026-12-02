@@ -4,8 +4,5 @@ export const LOGIN_HERE_ALERT = {
   button: 'Continue',
 } as const;
 
-export const FORCE_LOGOUT_ALERT = {
-  title: 'Signed out of this device',
-  message:
-    'Your account was just signed in on another device, so we ended the session here. Sign in again to continue.',
-} as const;
+// No alert for the OLD phone on force-logout. PRD 5.2/5.3: it is logged out
+// silently and returns to the splash screen.

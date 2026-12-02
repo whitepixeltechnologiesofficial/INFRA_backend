@@ -176,11 +176,12 @@ export const useSession = () => {
     await SecureStore.deleteItemAsync('accessToken');
     await SecureStore.deleteItemAsync('refreshToken');
     await SecureStore.deleteItemAsync('displayPhone');
+    setSessionValid(false);
+    setSessionMessage(null);
     setIsAuthenticated(false);
     setUserId(null);
     setDeviceId(null);
     setDisplayPhone(null);
-    router.replace('/phone-entry');
   };
 
   const checkSession = async () => {

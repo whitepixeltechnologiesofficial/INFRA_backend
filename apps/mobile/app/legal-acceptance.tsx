@@ -1,6 +1,7 @@
 // app/legal-acceptance.tsx
 import { onboardingApi } from '@/api/onboardingApi';
 import { resolveLegalAcceptResult } from '@/lib/legal-navigation';
+import { recordLegalAcceptance } from '@/lib/legal-acceptance';
 import { Fonts } from '@/constants/typography';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -243,6 +244,8 @@ export default function LegalAcceptanceScreen() {
     if (!hasReadTerms || isSaving) return;
     setIsSaving(true);
     try {
+      // Remember on this phone that v1.1 was accepted (phone-entry checks it).
+      await recordLegalAcceptance();
       if (hasPendingFlow) {
         await Promise.all([
           onboardingApi.acceptLegal(pendingPhoneNumber),

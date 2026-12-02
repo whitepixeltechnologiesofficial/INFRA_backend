@@ -101,35 +101,32 @@ END
 $$;
 
 -- ── 2. push_tokens ──────────────────────────────────────────
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'push_provider') THEN
-        CREATE TYPE public.push_provider AS ENUM ('fcm', 'apns', 'web_push');
-    END IF;
-END
-$$;
-
--- One token per device per provider. Deleting a device (unlink /
--- revoke) deletes its push token so no notification reaches it.
+-- TAD 6.8: push_tokens(device_id, token, platform, updated_at).
+-- One push token per device. `platform` uses the same values as
+-- devices.platform (TAD 6.2). Deleting a device (unlink / revoke)
+-- deletes its push token so no notification reaches it.
+-- (Databases built with the older `provider` column are converted
+-- by migration 026.)
 CREATE TABLE IF NOT EXISTS public.push_tokens (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     device_id  uuid NOT NULL
         CONSTRAINT push_tokens_device_id_fk
         REFERENCES public.devices (id) ON DELETE CASCADE,
-    provider   public.push_provider NOT NULL,
-    -- FCM/APNs registration token, or the Web Push subscription JSON
-    -- (endpoint + keys) serialized as text.
+    -- Expo push token (ExponentPushToken[...]) for phones.
     token      text NOT NULL,
+    platform   text NOT NULL
+        CONSTRAINT push_tokens_platform_chk
+        CHECK (platform IN ('android', 'ios', 'web')),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT push_tokens_token_not_empty_chk CHECK (length(token) > 0)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS push_tokens_device_provider_uidx
-    ON public.push_tokens (device_id, provider);
--- The same token must not be registered to two devices.
-CREATE UNIQUE INDEX IF NOT EXISTS push_tokens_provider_token_uidx
-    ON public.push_tokens (provider, token);
+-- One token per device, and the same token never on two devices.
+CREATE UNIQUE INDEX IF NOT EXISTS push_tokens_device_uidx
+    ON public.push_tokens (device_id);
+CREATE UNIQUE INDEX IF NOT EXISTS push_tokens_token_uidx
+    ON public.push_tokens (token);
 
 -- ── 3. chat_mutes ───────────────────────────────────────────
 -- A mute targets EITHER a 1:1 chat (muted_user_id) OR a group
