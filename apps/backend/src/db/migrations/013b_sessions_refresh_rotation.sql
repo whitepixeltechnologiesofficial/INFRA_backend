@@ -96,8 +96,15 @@ ALTER TABLE sessions ALTER COLUMN token_lookup SET NOT NULL;
 -- pair on the hot path.
 DROP INDEX IF EXISTS sessions_token_lookup_idx;
 
-ALTER TABLE sessions
-  ADD CONSTRAINT sessions_token_lookup_key UNIQUE (token_lookup);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                 WHERE conname = 'sessions_token_lookup_key') THEN
+    ALTER TABLE sessions
+      ADD CONSTRAINT sessions_token_lookup_key UNIQUE (token_lookup);
+  END IF;
+END
+$$;
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- F5: dashboard_admins.email must be UNIQUE

@@ -12,11 +12,9 @@ const SessionContext = createContext<SessionContextType | undefined>(undefined);
 export function SessionProvider({ children }: { children: ReactNode }) {
   const session = useSession();
 
-  // §7.3 — Connect socket.io and listen for force_logout.
-  // This is active the entire time the user is authenticated.
-  // When a force_logout arrives (handoff on another device),
-  // useForceLogout clears SecureStore and navigates to phone-entry.
-  useForceLogout(session.userId, session.deviceId);
+  // When a force_logout arrives (handoff on another device), the session
+  // is cleared silently and AuthGate (app/_layout.tsx) shows the splash.
+  useForceLogout(session.userId, session.deviceId, session.silentLogout);
 
   return (
     <SessionContext.Provider value={session}>

@@ -1,4 +1,5 @@
-import { FORCE_LOGOUT_ALERT, LOGIN_HERE_ALERT } from './session-alerts';
+import * as alerts from './session-alerts';
+import { LOGIN_HERE_ALERT } from './session-alerts';
 
 let passed = 0;
 
@@ -24,12 +25,8 @@ check('new-device login popup matches restored text', () => {
   assertEqual(LOGIN_HERE_ALERT.button, 'Continue');
 });
 
-check('old-device force-logout popup matches restored text', () => {
-  assertEqual(FORCE_LOGOUT_ALERT.title, 'Signed out of this device');
-  assertEqual(
-    FORCE_LOGOUT_ALERT.message,
-    'Your account was just signed in on another device, so we ended the session here. Sign in again to continue.',
-  );
+check('old device gets NO force-logout popup (PRD 5.2/5.3)', () => {
+  assertEqual('FORCE_LOGOUT_ALERT' in alerts, false);
 });
 
 console.log(`${passed} passed, 0 failed`);

@@ -22,21 +22,37 @@ CREATE TABLE IF NOT EXISTS public.message_relay (
 
 -- 2. CHECK constraint: exactly one recipient type must be set
 --    (one of recipient_user_id, recipient_device_id, or recipient_group_id)
-ALTER TABLE public.message_relay
-    ADD CONSTRAINT message_relay_one_recipient_check
-    CHECK (
-        (recipient_user_id IS NOT NULL)::int
-        + (recipient_device_id IS NOT NULL)::int
-        + (recipient_group_id IS NOT NULL)::int
-        = 1
-    );
+-- (Guarded so this file is safe to run twice.)
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conname = 'message_relay_one_recipient_check') THEN
+        ALTER TABLE public.message_relay
+            ADD CONSTRAINT message_relay_one_recipient_check
+            CHECK (
+                (recipient_user_id IS NOT NULL)::int
+                + (recipient_device_id IS NOT NULL)::int
+                + (recipient_group_id IS NOT NULL)::int
+                = 1
+            );
+    END IF;
+END
+$$;
 
 -- 3. Self-referencing FK for reply_to_id
-ALTER TABLE public.message_relay
-    ADD CONSTRAINT message_relay_reply_to_fkey
-    FOREIGN KEY (reply_to_id)
-    REFERENCES public.message_relay (id)
-    ON DELETE SET NULL;
+-- (Guarded so this file is safe to run twice.)
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conname = 'message_relay_reply_to_fkey') THEN
+        ALTER TABLE public.message_relay
+            ADD CONSTRAINT message_relay_reply_to_fkey
+            FOREIGN KEY (reply_to_id)
+            REFERENCES public.message_relay (id)
+            ON DELETE SET NULL;
+    END IF;
+END
+$$;
 
 -- 4. Indexes for common queries
 CREATE INDEX IF NOT EXISTS idx_message_relay_recipient_user
