@@ -18,3 +18,4 @@ Reserved numbers (Sprint 3.5)
 023: Team Charlie, card C3 (BE-5.7 group fan-out)
 
 024: Team Alpha, card A4 (test tables to their own schema)
+027: Team Beta, card S4-B1 (phone_verifications, reverse-SMS)
