@@ -16,6 +16,8 @@ import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { useThemeContext } from '@/providers/ThemeProvider';
+import { parseLinkQr } from '@/lib/link-code';
+import { confirmWebLink } from '@/api/linkingApi';
 
 const FONTS = {
   heading: 'Lato-Black',
@@ -41,6 +43,49 @@ export default function ScanScreen() {
 
     setScanning(false);
     openedRef.current = data;
+
+    // S4-B3: a Sealine Web linking code -> ask, then link this account to that browser.
+    const linkToken = parseLinkQr(data);
+    if (linkToken) {
+      const rescan = () => {
+        openedRef.current = null;
+        setScanning(true);
+      };
+
+      Alert.alert(
+        'Link this browser?',
+        'Sealine Web will open on that computer with your account. A browser linked before will be logged out.',
+        [
+          { text: 'Cancel', style: 'cancel', onPress: rescan },
+          {
+            text: 'Link',
+            onPress: async () => {
+              setOpening(true);
+              try {
+                await confirmWebLink(linkToken);
+                Alert.alert('Browser linked', 'Sealine Web is now open on that computer.', [
+                  { text: 'OK', onPress: () => router.back() },
+                ]);
+              } catch (e) {
+                const code = e instanceof Error ? e.message : 'FAILED';
+                const message =
+                  code === 'EXPIRED'
+                    ? 'This code has expired. Wait for the new code on the computer and scan again.'
+                    : code === 'NOT_LOGGED_IN'
+                      ? 'Your session has ended. Please log in again on this phone.'
+                      : code === 'TOO_MANY'
+                        ? 'Too many tries. Please wait a minute and scan again.'
+                        : 'Could not link this browser. Check your internet and try again.';
+                Alert.alert('Not linked', message, [{ text: 'OK', onPress: rescan }]);
+              } finally {
+                setOpening(false);
+              }
+            },
+          },
+        ],
+      );
+      return;
+    }
 
     if (!isHttpUrl(data)) {
       Alert.alert('Invalid QR code', 'This QR code does not contain a valid link.', [

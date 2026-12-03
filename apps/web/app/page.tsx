@@ -1,8 +1,7 @@
-// S4-B2 — Home page. Shows the "link your phone" screen.
-// S4-B3 replaces the QR placeholder with the real QR from the backend.
+// S4-B3 — Home page: linked -> app, not linked -> QR screen (see WebRoot).
 import type { JSX } from "react";
-import { LinkGate } from "./wpt/link-gate";
+import { WebRoot } from "./wpt/web-root";
 
 export default function HomePage(): JSX.Element {
-  return <LinkGate />;
+  return <WebRoot />;
 }
