@@ -1,28 +1,31 @@
-# Sealine QR 1.1 Jakob UX — QR flow + QR 1.3–1.7 functional integration
+# @wpt/web — Sealine web client
 
-This build keeps the Sealine QR 1.1 Jakob UX chat UI as the visual base. QR/link behavior is added as a functional layer without replacing the chat design.
+Next.js (App Router) web client for Sealine. The chat UI lives in `app/wpt/`.
+Linking, sessions, read receipts and typing are served by the backend through
+same-origin BFF routes under `app/api/`. There is no standalone Express server.
 
 ## Run
 
+From the repo root:
+
 ```bash
-npm install
-npm start
+pnpm install
+pnpm --filter @wpt/web build
+pnpm --filter @wpt/web start
 ```
 
-Open the **LAN URL printed by the server** on the computer, not `localhost`, when testing with a phone. The QR itself is generated with that reachable LAN origin.
+Open the **LAN URL printed by the server** on the computer, not `localhost`,
+when testing with a phone — the QR is built from the origin you opened.
 
-## Flow
+For development with hot reload:
 
-1. Web opens to the QR link layer.
-2. QR is generated server-side and expires in exactly 60 seconds.
-3. Phone scans `/phone/link/<token>`.
-4. Phone shows **Link this account?**.
-5. Phone taps **Confirm & Link Web**.
-6. Server pushes the link result to the Web QR channel.
-7. Web stores its own Web session and opens the existing Sealine 1.0 chat UI.
-8. Web continues independently of phone connectivity.
-9. Log off clears the Web session and requires a fresh QR.
-10. Browser close/reopen keeps the Web session through localStorage while the server session remains valid.
-11. A new-phone login silently invalidates the Web session.
+```bash
+pnpm --filter @wpt/web dev
+```
 
-There is intentionally no manual “Generate New QR” control.
+## Configuration
+
+Copy `.env.example` to `.env.local` and set `API_BASE_URL` to the backend.
+`JWT_SECRET` must be byte-identical to the backend's when you run the mock chat
+relay (`pnpm --filter @wpt/web web:server`), otherwise realtime joins are
+refused.
