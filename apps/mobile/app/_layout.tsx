@@ -7,6 +7,7 @@ import { useFonts } from 'expo-font';
 import { Lato_400Regular, Lato_400Regular_Italic, Lato_700Bold, Lato_900Black } from '@expo-google-fonts/lato';
 import { ThemeProvider, useThemeContext } from '@/providers/ThemeProvider';
 import { SessionProvider, useSessionContext } from '@/providers/SessionProvider';
+import { runCryptoSelfCheck } from '@/lib/message-crypto';
 
 // ONB-1.1 — the ONLY screens you may open without being logged in.
 const PUBLIC_SCREENS = ['index', 'splash', 'legal-acceptance', 'phone-entry', 'otp-entry'];
@@ -96,6 +97,11 @@ function RootLayoutInner() {
 }
 
 export default function RootLayout() {
+  // S4-C1: dev builds prove the crypto package loads on this phone.
+  useEffect(() => {
+    if (__DEV__) void runCryptoSelfCheck();
+  }, []);
+
   return (
     <ThemeProvider>
       <RootLayoutInner />
