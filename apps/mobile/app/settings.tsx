@@ -202,7 +202,7 @@ export default function SettingsScreen() {
           <SettingRow
             icon="qr-code-outline"
             label="Scan QR Code"
-            value="Open web app"
+            value="Link Sealine Web"
             colors={colors}
             onPress={() => router.push('/scan')}
           />
