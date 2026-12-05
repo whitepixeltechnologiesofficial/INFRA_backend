@@ -203,15 +203,18 @@ export default function PhoneEntryScreen() {
     setIsLoading(true);
 
     try {
-      await Promise.all([
-        onboardingApi.acceptLegal(e164),
-        onboardingApi.sendOtp({ phoneNumber: e164 }),
-      ]);
+      // Sequential, not parallel: /otp/send enforces the legal gate, so firing
+      // both at once made the OTP request race the acceptance write and fail
+      // with LEGAL_ACCEPTANCE_REQUIRED.
+      await onboardingApi.acceptLegal(e164);
+      await onboardingApi.sendOtp({ phoneNumber: e164 });
       router.push({
         pathname: '/otp-entry',
         params: { phoneNumber: e164, displayPhone: phone },
       });
-    } catch {
+    } catch (err) {
+      const e = err as { message?: string; status?: number; body?: unknown };
+      console.log('[ONB send] failed', e?.status, e?.message, JSON.stringify(e?.body));
       Alert.alert('Error', 'Could not continue. Please try again.');
     } finally {
       setIsLoading(false);

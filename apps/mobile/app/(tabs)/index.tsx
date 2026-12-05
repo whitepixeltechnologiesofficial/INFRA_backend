@@ -846,14 +846,6 @@ export default function ChatListScreen() {
               <Ionicons name="settings-outline" size={20} color={colors.text} />
               <Text style={[s.menuText, { color: colors.text }]}>Settings</Text>
             </TouchableOpacity>
-            <View style={[s.menuDivider, { backgroundColor: colors.border }]} />
-            <TouchableOpacity
-              style={[s.menuItem, s.menuItemDanger]}
-              onPress={() => { setShowMenu(false); Alert.alert('Logged Out', 'You have been logged out.'); }}
-            >
-              <Ionicons name="log-out-outline" size={20} color={colors.danger} />
-              <Text style={[s.menuText, { color: colors.danger }]}>Logout</Text>
-            </TouchableOpacity>
           </View>
         </TouchableOpacity>
       </Modal>

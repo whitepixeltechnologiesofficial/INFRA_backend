@@ -18,3 +18,7 @@ JARVIS.md
 
 .idea/
 .DS_Store
+
+# Local-only sprint docs and evidence (never commit)
+/S4-*.pdf
+/Sprint 4 - Helping Doc.md
