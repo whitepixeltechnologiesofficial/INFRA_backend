@@ -87,7 +87,8 @@ function RootLayoutInner() {
           <Stack.Screen name="device-handoff" options={{ headerShown: false }} />
           <Stack.Screen name="blocked-contacts" options={{ headerShown: false }} />
           <Stack.Screen name="done" options={{ headerShown: false }} />
-          <Stack.Screen name="modal" options={{ headerShown: false }} />
+          <Stack.Screen name="new-chat" options={{ headerShown: false }} />
+          <Stack.Screen name="chat/[chatId]" options={{ headerShown: false }} />
           <Stack.Screen name="splash" options={{ headerShown: false }} />
         </Stack>
         <StatusBar style={colors.statusBar} />

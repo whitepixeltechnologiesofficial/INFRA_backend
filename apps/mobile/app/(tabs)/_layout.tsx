@@ -11,10 +11,9 @@ export default function TabLayout() {
       screenOptions={{
         tabBarActiveTintColor: colors.accent,
         headerShown: false,
-        tabBarStyle: {
-          backgroundColor: colors.tabBar,
-          borderTopColor: colors.tabBarBorder,
-        },
+        // S4-C3: the prototype has no bottom tab bar (one tab only). Settings opens
+        // from the avatar in the Chats header.
+        tabBarStyle: { display: 'none' },
         tabBarInactiveTintColor: colors.textMuted,
       }}
     >
