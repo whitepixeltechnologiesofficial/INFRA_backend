@@ -17,6 +17,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { eq, and, isNull, lt, desc } from "drizzle-orm";
 import {
   recordLegalAcceptance,
@@ -54,6 +55,14 @@ import {
   hexEqual,
   verifyCodeSecret,
 } from "../verification/reverse-sms.js";
+import {
+  FORWARD_OTP_TTL_MS,
+  generateForwardOtp,
+  hashForwardOtp,
+  sendForwardOtp,
+  verifyForwardOtp,
+  type SmsGateConfig,
+} from "../verification/forward-sms.js";
 
 const router: Router = Router();
 
@@ -110,6 +119,14 @@ function normalizedPhoneKey(prefix: string) {
 function callerIpKey(prefix: string) {
   return (req: Request) => `${prefix}:ip:${req.ip ?? req.socket.remoteAddress ?? "unknown"}`;
 }
+
+// ── Forward-OTP attempt limits (S4-B1 extension) ──
+
+/** Wrong codes allowed before the number is temporarily locked. */
+const FORWARD_OTP_MAX_ATTEMPTS = 5;
+
+/** How long a locked number must wait before requesting a new OTP. */
+const FORWARD_OTP_LOCKOUT_MS = 15 * 60_000;
 
 /**
  * LOGIN-3.4 + §7.3 — Atomic new-device handoff transaction.
@@ -521,6 +538,356 @@ router.post(
       );
     } catch {
       console.error("POST /verify/check error");
+      res.status(500).json({ error: "Internal server error" });
+    }
+  },
+);
+
+// ──────────────────────────────────────────────────
+// POST /onboarding/otp/send            (Forward SMS - S4-B1 extension)
+//
+// Body:  { phoneNumber: string, platform: "android" | "ios" }
+//
+// 200:   { verificationId, gatewayNumber, expiresInSeconds, messageId }
+//        The OTP itself is only ever sent by SMS, never in the HTTP response.
+// 400:   INVALID_PHONE | INVALID_PLATFORM | LEGAL_ACCEPTANCE_REQUIRED
+// 429:   LOCKED_OUT | RESEND_COOLDOWN_ACTIVE | RATE_LIMITED
+// 503:   VERIFICATION_UNAVAILABLE (gateway not configured)
+// ──────────────────────────────────────────────────
+router.post(
+  "/otp/send",
+  withNormalizedPhone,
+  rateLimit({
+    maxRequests: 3,
+    windowMs: 60_000,
+    keyFn: normalizedPhoneKey("otp-send"),
+    message: "Too many OTP requests. Please wait before retrying.",
+  }),
+  rateLimit({
+    maxRequests: 10,
+    windowMs: 60_000,
+    keyFn: callerIpKey("otp-send"),
+    message: "Too many OTP requests from this network. Please wait before retrying.",
+  }),
+  async (req: Request, res: Response) => {
+    try {
+      const phoneNumber = (res.locals as { normalizedPhone?: string }).normalizedPhone as string;
+      const { platform: rawPlatform } = req.body as { platform?: unknown };
+
+      // The mobile client sends only { phoneNumber }; treat a missing platform
+      // as Android instead of rejecting the request with 400 INVALID_PLATFORM
+      // (that 400 surfaced as the generic "Could not continue" alert).
+      if (rawPlatform !== undefined && rawPlatform !== "android" && rawPlatform !== "ios") {
+        res.status(400).json({ error: "INVALID_PLATFORM" });
+        return;
+      }
+      const platform = rawPlatform === "ios" ? "ios" : "android";
+
+      const gateway = gatewayNumber();
+      if (!gateway) {
+        console.error("POST /otp/send: SMS_GATEWAY_NUMBER is not set or invalid");
+        res.status(503).json({ error: "VERIFICATION_UNAVAILABLE" });
+        return;
+      }
+
+      // Legal gate first
+      try {
+        await requireLegalAcceptance(phoneNumber);
+      } catch (err) {
+        if (err instanceof LegalAcceptanceRequiredError) {
+          res.status(err.statusCode).json({ error: err.code });
+          return;
+        }
+        throw err;
+      }
+
+      // SMSGate config
+      const smsGateBase = process.env.SMS_GATE_BASE_URL ?? "http://172.27.76.52:8080";
+      const smsGateUser = process.env.SMS_GATE_USERNAME ?? "sms";
+      const smsGatePass = process.env.SMS_GATE_PASSWORD ?? "dW0V-COr";
+
+      const config: SmsGateConfig = {
+        baseUrl: smsGateBase,
+        username: smsGateUser,
+        password: smsGatePass,
+        gatewayNumber: gateway,
+      };
+
+      // Send forward OTP via SMSGate
+      const result = await sendForwardOtp(phoneNumber, config);
+
+      // DEV-ONLY: surface the generated OTP so a recorded demo can be driven
+      // without waiting on the SMS preview. Remove before production.
+      if (process.env.NODE_ENV !== "production") {
+        console.log("\n===== FORWARD OTP (REAL SMS) =====");
+        console.log(`Phone: ${phoneNumber}`);
+        console.log(`OTP: ${result.otp}`);
+        console.log(`MessageId: ${result.messageId}`);
+        console.log("==================================\n");
+        try {
+          writeFileSync(
+            "C:/Users/prava/AppData/Local/Temp/opencode/last-otp.txt",
+            `${phoneNumber} ${result.otp} ${result.expiresAt.toISOString()} ${result.messageId}`,
+          );
+        } catch {
+          // best-effort only
+        }
+      }
+
+      // Store in phone_verifications table (reuse table with a marker)
+      // We use a special code prefix "FWD:" to distinguish forward OTPs
+      const db = getDb();
+      const now = new Date();
+
+      await db.transaction(async (tx) => {
+        await tx
+          .delete(phoneVerifications)
+          .where(eq(phoneVerifications.phoneNumber, phoneNumber));
+        await tx.insert(phoneVerifications).values({
+          id: result.verificationId,
+          phoneNumber,
+          codeHash: result.otpHash,
+          pollTokenHash: "", // Not used for forward OTP
+          platform,
+          status: "pending",
+          mismatchCount: 0,
+          createdAt: now,
+          expiresAt: result.expiresAt,
+        });
+      });
+
+      // Print OTP to terminal for debugging (REMOVE IN PRODUCTION)
+      console.log(`\n═══════════════════════════════════════════`);
+      console.log(`FORWARD OTP SENT`);
+      console.log(`Phone: ${phoneNumber}`);
+      console.log(`OTP: ${result.otp}`);
+      console.log(`Gateway: ${result.gatewayNumber}`);
+      console.log(`Message ID: ${result.messageId}`);
+      console.log(`Expires: ${result.expiresAt.toISOString()}`);
+      console.log(`═══════════════════════════════════════════\n`);
+
+      res.json({
+        verificationId: result.verificationId,
+        gatewayNumber: result.gatewayNumber,
+        expiresInSeconds: Math.floor(FORWARD_OTP_TTL_MS / 1000),
+        messageId: result.messageId,
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+
+      // DEV FALLBACK: when the SMS gateway is unreachable (e.g. demo machine),
+      // still issue an OTP row so the app flow can be completed locally.
+      // NEVER active in production.
+      if (
+        (msg === "SMS_GATE_SEND_TOKEN_FAILED" || msg === "SMS_GATE_SEND_FAILED") &&
+        process.env.NODE_ENV !== "production"
+      ) {
+        const phoneNumber = (res.locals as { normalizedPhone?: string }).normalizedPhone;
+        if (phoneNumber) {
+          try {
+            const otp = process.env.OTP_DEV_CODE ?? generateForwardOtp();
+            const verificationId = randomUUID();
+            const now = new Date();
+            const expiresAt = new Date(now.getTime() + FORWARD_OTP_TTL_MS);
+            const rawPlatform = (req.body as { platform?: unknown }).platform;
+            const platform = rawPlatform === "ios" ? "ios" : "android";
+            const db = getDb();
+
+            await db.transaction(async (tx) => {
+              await tx
+                .delete(phoneVerifications)
+                .where(eq(phoneVerifications.phoneNumber, phoneNumber));
+              await tx.insert(phoneVerifications).values({
+                id: verificationId,
+                phoneNumber,
+                codeHash: hashForwardOtp(otp, verifyCodeSecret()),
+                pollTokenHash: "",
+                platform,
+                status: "pending",
+                mismatchCount: 0,
+                createdAt: now,
+                expiresAt,
+              });
+            });
+
+            console.log("\n===== FORWARD OTP (DEV FALLBACK) =====");
+            console.log(`Phone: ${phoneNumber}`);
+            console.log(`OTP: ${otp}`);
+            console.log(`Expires: ${expiresAt.toISOString()}`);
+            console.log("=====================================\n");
+            try {
+              writeFileSync(
+                "C:/Users/prava/AppData/Local/Temp/opencode/last-otp.txt",
+                `${phoneNumber} ${otp} ${expiresAt.toISOString()}`,
+              );
+            } catch {
+              // best-effort only
+            }
+
+            res.json({
+              verificationId,
+              gatewayNumber: gatewayNumber() ?? "",
+              expiresInSeconds: Math.floor(FORWARD_OTP_TTL_MS / 1000),
+              messageId: "dev-fallback",
+            });
+            return;
+          } catch (fallbackErr) {
+            console.error("DEV OTP fallback failed:", fallbackErr);
+          }
+        }
+      }
+
+      console.error("POST /otp/send error:", msg);
+      if (msg === "INVALID_PHONE") return res.status(400).json({ error: "INVALID_PHONE" });
+      if (msg === "SMS_GATE_SEND_TOKEN_FAILED") return res.status(503).json({ error: "SMS_GATE_UNAVAILABLE" });
+      if (msg === "SMS_GATE_SEND_FAILED") return res.status(503).json({ error: "SMS_SEND_FAILED" });
+      res.status(500).json({ error: "Internal server error" });
+    }
+  },
+);
+
+// ──────────────────────────────────────────────────
+// POST /onboarding/otp/verify            (Forward SMS - S4-B1 extension)
+//
+// Body:  { phoneNumber: string, code: string, deviceInfo?: { platform?: "android" | "ios" } }
+// 200 one of:
+//   { status: "wrong_code", attemptsRemaining }
+//   { status: "locked_out", secondsRemaining }
+//   { status: "attempts_exhausted" }
+//   { status: "expired" }
+//   { status: "success", routing, accessToken, refreshToken, userId, sessionId, deviceId }
+// 404:   NO_ACTIVE_VERIFICATION
+// ──────────────────────────────────────────────────
+router.post(
+  "/otp/verify",
+  withNormalizedPhone,
+  rateLimit({
+    maxRequests: 10,
+    windowMs: 60_000,
+    keyFn: normalizedPhoneKey("otp-verify"),
+    message: "Too many attempts. Please wait before retrying.",
+  }),
+  rateLimit({
+    maxRequests: 30,
+    windowMs: 60_000,
+    keyFn: callerIpKey("otp-verify"),
+    message: "Too many attempts from this network. Please wait before retrying.",
+  }),
+  async (req: Request, res: Response) => {
+    try {
+      const phoneNumber = (res.locals as { normalizedPhone?: string }).normalizedPhone as string;
+      const { code, deviceInfo } = req.body as {
+        code?: unknown;
+        deviceInfo?: { platform?: unknown };
+      };
+
+      if (typeof code !== "string" || !/^\d{6}$/.test(code)) {
+        res.status(400).json({ error: "INVALID_CODE" });
+        return;
+      }
+
+      const db = getDb();
+      const now = new Date();
+
+      const [row] = await db
+        .select()
+        .from(phoneVerifications)
+        .where(eq(phoneVerifications.phoneNumber, phoneNumber))
+        .orderBy(desc(phoneVerifications.createdAt))
+        .limit(1);
+
+      if (!row || row.status === "consumed") {
+        res.status(404).json({ error: "NO_ACTIVE_VERIFICATION" });
+        return;
+      }
+
+      if (row.status === "failed") {
+        const secondsRemaining =
+          row.lockedUntil && now < row.lockedUntil
+            ? Math.ceil((row.lockedUntil.getTime() - now.getTime()) / 1000)
+            : 0;
+        res.json(
+          secondsRemaining > 0
+            ? { status: "locked_out", secondsRemaining }
+            : { status: "attempts_exhausted" },
+        );
+        return;
+      }
+
+      if (row.status === "expired" || (row.status === "pending" && now > row.expiresAt)) {
+        if (row.status === "pending") {
+          await db
+            .update(phoneVerifications)
+            .set({ status: "expired" })
+            .where(and(eq(phoneVerifications.id, row.id), eq(phoneVerifications.status, "pending")));
+        }
+        res.json({ status: "expired" });
+        return;
+      }
+
+      // Only forward-OTP rows are pending here. A reverse-SMS row goes through
+      // /verify/check (it needs the poll token), so refuse it here.
+      if (row.status !== "pending") {
+        res.status(404).json({ error: "NO_ACTIVE_VERIFICATION" });
+        return;
+      }
+
+      if (!verifyForwardOtp(code, row.codeHash, verifyCodeSecret())) {
+        const attempts = row.mismatchCount + 1;
+
+        if (attempts >= FORWARD_OTP_MAX_ATTEMPTS) {
+          const lockedUntil = new Date(now.getTime() + FORWARD_OTP_LOCKOUT_MS);
+          await db
+            .update(phoneVerifications)
+            .set({ status: "failed", mismatchCount: attempts, lockedUntil })
+            .where(and(eq(phoneVerifications.id, row.id), eq(phoneVerifications.status, "pending")));
+          res.json({ status: "attempts_exhausted" });
+          return;
+        }
+
+        await db
+          .update(phoneVerifications)
+          .set({ mismatchCount: attempts })
+          .where(and(eq(phoneVerifications.id, row.id), eq(phoneVerifications.status, "pending")));
+        res.json({ status: "wrong_code", attemptsRemaining: FORWARD_OTP_MAX_ATTEMPTS - attempts });
+        return;
+      }
+
+      // Claim exactly once: two parallel verifies with the same code -> one wins.
+      const claimed = await db
+        .update(phoneVerifications)
+        .set({ status: "verified", verifiedAt: now })
+        .where(and(eq(phoneVerifications.id, row.id), eq(phoneVerifications.status, "pending")))
+        .returning({ id: phoneVerifications.id });
+
+      if (claimed.length === 0) {
+        res.status(404).json({ error: "NO_ACTIVE_VERIFICATION" });
+        return;
+      }
+
+      const deviceId = randomUUID();
+      const platform =
+        deviceInfo?.platform === "ios" || row.platform === "ios" ? "ios" : "android";
+
+      const result = await executeHandoffTransaction({
+        userId: "",
+        deviceId,
+        phoneNumber: row.phoneNumber,
+        platform,
+      });
+
+      res.json(
+        buildOtpVerifySuccessResponse({
+          routing: result.routing!,
+          accessToken: result.accessToken,
+          refreshToken: result.refreshToken,
+          userId: result.userId,
+          sessionId: result.sessionId,
+          deviceId,
+        }),
+      );
+    } catch {
+      console.error("POST /otp/verify error");
       res.status(500).json({ error: "Internal server error" });
     }
   },
