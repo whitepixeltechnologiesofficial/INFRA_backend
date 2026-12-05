@@ -246,11 +246,9 @@ export default function LegalAcceptanceScreen() {
     try {
       // Remember on this phone that v1.1 was accepted (phone-entry checks it).
       await recordLegalAcceptance();
-      if (hasPendingFlow) {
-        await Promise.all([
-          onboardingApi.acceptLegal(pendingPhoneNumber),
-          onboardingApi.sendOtp({ phoneNumber: pendingPhoneNumber }),
-        ]);
+            if (hasPendingFlow) {
+        // S4-C2: the verify screen starts verification itself.
+        await onboardingApi.acceptLegal(pendingPhoneNumber);
       }
 
       const userId = hasPendingFlow
