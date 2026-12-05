@@ -101,9 +101,6 @@ export const useSession = () => {
     }
   };
 
-<<<<<<< HEAD
-  /** Silent logout — clear all local state; AuthGate handles navigation. */
-=======
   /**
    * §7.3 — Silent logout for an OLD device (PRD 5.2/5.3).
    * Used by the force_logout push AND by the resume-time check.
@@ -111,7 +108,6 @@ export const useSession = () => {
    * false lets the AuthGate in app/_layout.tsx send the phone back to the
    * SPLASH screen by itself.
    */
->>>>>>> d2021bd8b2629fb1b947e6a1a0aba0a866cf7058
   const silentLogout = async () => {
     await SecureStore.deleteItemAsync('userId');
     await SecureStore.deleteItemAsync('deviceId');

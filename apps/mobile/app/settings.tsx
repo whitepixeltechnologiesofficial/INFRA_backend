@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useThemeContext } from '@/providers/ThemeProvider';
 import { useSessionContext } from '@/providers/SessionProvider';
 import { moderationApi } from '@/api/moderationApi';
+import { syncContacts } from '@/hooks/useContactSync';
 import type { ThemeMode, ThemeColors } from '@/lib/theme';
 
 const FONTS = {
@@ -246,6 +247,19 @@ export default function SettingsScreen() {
             }
           />
           <SettingRow icon="ban-outline" label="Blocked Contacts" value={String(blockedCount)} colors={colors} onPress={() => router.push('/blocked-contacts')} />
+          <SettingRow
+            icon="people-outline"
+            label="Sync Contacts"
+            colors={colors}
+            onPress={async () => {
+              try {
+                const r = await syncContacts();
+                Alert.alert('Sync Contacts', `Synced ${r.count} contacts.`);
+              } catch {
+                Alert.alert('Error', 'Failed to sync contacts.');
+              }
+            }}
+          />
         </View>
 
         <SectionHeader title="Notifications" colors={colors} />

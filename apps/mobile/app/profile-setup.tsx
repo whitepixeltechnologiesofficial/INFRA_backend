@@ -19,6 +19,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { onboardingApi } from '@/api/onboardingApi';
+import { syncContacts } from '@/hooks/useContactSync';
 import { Ionicons } from '@expo/vector-icons';
 
 const COLORS = {
@@ -118,6 +119,8 @@ export default function ProfileSetupScreen() {
         photo: photo || undefined,
         about: about.trim() || DEFAULT_ABOUT,
       });
+      // Sync contacts in background (non-blocking)
+      syncContacts().then((r) => console.log('Contact sync:', r));
       router.replace('/(tabs)');
     } catch (error: any) {
       Alert.alert('Error', error.message || 'Failed to set up profile.');

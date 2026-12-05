@@ -233,4 +233,8 @@ export const onboardingApi = {
   async refreshTokens(refreshToken: string): Promise<{ accessToken: string }> {
     return apiPost<{ accessToken: string }>('/refresh', { refreshToken });
   },
+
+  async syncContacts(contacts: { phoneNumber: string; contactName: string }[]): Promise<{ success: true; count: number }> {
+    return apiOnboardingAuthPost<{ success: true; count: number }>('/sync-contacts', { contacts });
+  },
 };
