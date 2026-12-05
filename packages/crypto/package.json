@@ -10,6 +10,7 @@
     "./message-crypto": "./src/message-crypto.ts"
   },
   "scripts": {
+    "test": "tsx src/message-crypto.test.ts && tsx src/crypto.test.ts",
     "lint": "eslint src --ext .ts",
     "typecheck": "tsc --noEmit"
   },
