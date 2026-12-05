@@ -14,6 +14,7 @@ import relayRoutes from "./routes/relay.js";
 import messageStatusRoutes from "./routes/message-status.js";
 import prekeysRoutes from "./routes/prekeys.js";
 import linkingRoutes from "./routes/linking.js";
+import { smsGatewayWebhook } from "./routes/sms-gateway-webhook.js";
 import { drainQueuedMessages } from "./ws/offline-drain.js";
 import {
   initSocketRegistry,
@@ -62,6 +63,14 @@ export function createApp(): BackendServer {
       methods: ["GET", "POST"],
       allowedHeaders: ["Content-Type", "Authorization"],
     }),
+  );
+
+  // ── S4-B1: SMS gateway webhook ──
+  // Registered BEFORE the JSON parser: the signature covers the exact raw bytes.
+  app.post(
+    `/api/${API_VERSION}/webhooks/sms-gateway`,
+    express.raw({ type: "*/*", limit: "16kb" }),
+    smsGatewayWebhook,
   );
 
   // ── Body parsing with size limit (100 KB max) ──

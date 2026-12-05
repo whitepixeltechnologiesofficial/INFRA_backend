@@ -7,3 +7,6 @@ export * from "./primitives.js";
 export * from "./x3dh.js";
 export * from "./double-ratchet.js";
 export * from "./sender-key.js";
+
+// S4-C1: the ONE door the apps use for message encryption (stub until the security review).
+export * from "./message-crypto.js";
