@@ -203,12 +203,10 @@ export default function PhoneEntryScreen() {
     setIsLoading(true);
 
     try {
-      await Promise.all([
-        onboardingApi.acceptLegal(e164),
-        onboardingApi.sendOtp({ phoneNumber: e164 }),
-      ]);
+      // S4-C2: legal acceptance must be on the server BEFORE verify/start.
+      await onboardingApi.acceptLegal(e164);
       router.push({
-        pathname: '/otp-entry',
+        pathname: '/verify-number',
         params: { phoneNumber: e164, displayPhone: phone },
       });
     } catch {
@@ -240,7 +238,7 @@ export default function PhoneEntryScreen() {
       <View style={styles.body}>
         <View style={styles.header}>
           <Text style={styles.title}>What&apos;s your number?</Text>
-          <Text style={styles.sub}>We will send a OTP to verify it&apos;s you.</Text>
+          <Text style={styles.sub}>Next, you&apos;ll send one SMS from this phone to verify it&apos;s you.</Text>
         </View>
 
         <View style={styles.middle}>
@@ -281,7 +279,7 @@ export default function PhoneEntryScreen() {
             disabled={!valid || isLoading}
             onPress={handleContinue}
           >
-            <Text style={styles.btnText}>{isLoading ? 'Sending…' : 'Send OTP'}</Text>
+            <Text style={styles.btnText}>{isLoading ? 'Please wait…' : 'Continue'}</Text>
           </Pressable>
 
           <View style={styles.bottomRow}>

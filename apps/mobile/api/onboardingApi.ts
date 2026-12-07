@@ -7,13 +7,14 @@
 // never sent in request bodies. This prevents IDOR attacks.
 
 import * as SecureStore from 'expo-secure-store';
+import type { VerifyCheckResult } from '@/lib/verify-flow';
 
 const BACKEND_URL =
   process.env.EXPO_PUBLIC_BACKEND_URL ?? 'http://localhost:4000';
 const API_BASE = `${BACKEND_URL}/api/v1/onboarding`;
 const PROFILE_BASE = `${BACKEND_URL}/api/v1/profile`;
 
-// ── Unauthenticated POST (OTP send, verify, accept-legal, refresh) ──
+// ── Unauthenticated POST (verify start/check, accept-legal, refresh) ──
 async function apiPost<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
@@ -85,31 +86,24 @@ async function apiOnboardingAuthPost<T>(path: string, body: unknown): Promise<T>
 
 // ── Types ──
 
-export type SendOtpParams = { phoneNumber: string };
-export type SendOtpResult = { success: true };
-
 export type DevicePlatform = 'ios' | 'android' | 'web';
 
-export type VerifyOtpParams = {
+// ── S4-B1 / S4-C2: reverse-SMS verification (replaces OTP) ──
+export type StartVerificationParams = {
   phoneNumber: string;
-  code: string;
-  /**
-   * Optional client description of the device. The server still owns
-   * `deviceId` (devices.id is a uuid) and returns the authoritative value in
-   * the success payload; this block only supplies platform/identity hints so
-   * the server does not have to guess "android" for everyone (LOGIN-3.7).
-   */
-  deviceInfo?: {
-    platform?: DevicePlatform;
-    identityPublicKey?: string;
-  };
+  platform: 'ios' | 'android';
 };
-export type VerifyOtpResult =
-  | { status: 'success'; routing: 'chats' | 'profile_setup'; accessToken: string; refreshToken: string; userId: string; sessionId: string; deviceId: string }
-  | { status: 'wrong_code'; attemptsRemaining: number }
-  | { status: 'locked_out'; secondsRemaining: number }
-  | { status: 'attempts_exhausted' }
-  | { status: 'expired' };
+export type StartVerificationResult = {
+  verificationId: string;
+  pollToken: string;
+  /** Exact SMS text to send, e.g. "SEALINE VERIFY 7KQ2M9XA". */
+  smsText: string;
+  /** The gateway phone's number (E.164) the SMS goes to. */
+  gatewayNumber: string;
+  expiresInSeconds: number;
+};
+export type CheckVerificationParams = { verificationId: string; pollToken: string };
+export type { VerifyCheckResult as CheckVerificationResult } from '@/lib/verify-flow';
 
 export type CheckExistingUserParams = { phoneNumber: string };
 export type CheckExistingUserResult = { exists: boolean };
@@ -174,12 +168,14 @@ export type LoginHandoffResult = {
 };
 
 export const onboardingApi = {
-  async sendOtp({ phoneNumber }: SendOtpParams): Promise<SendOtpResult> {
-    return apiPost<SendOtpResult>('/otp/send', { phoneNumber });
+  /** S4-C2: ask the server for a code + the gateway number. */
+  async startVerification({ phoneNumber, platform }: StartVerificationParams): Promise<StartVerificationResult> {
+    return apiPost<StartVerificationResult>('/verify/start', { phoneNumber, platform });
   },
 
-  async verifyOtp({ phoneNumber, code, deviceInfo }: VerifyOtpParams): Promise<VerifyOtpResult> {
-    return apiPost<VerifyOtpResult>('/otp/verify', { phoneNumber, code, deviceInfo });
+  /** S4-C2: ask whether our SMS has arrived (called every 2 s). */
+  async checkVerification({ verificationId, pollToken }: CheckVerificationParams): Promise<VerifyCheckResult> {
+    return apiPost<VerifyCheckResult>('/verify/check', { verificationId, pollToken });
   },
 
   async checkExistingUser({ phoneNumber }: CheckExistingUserParams): Promise<CheckExistingUserResult> {
