@@ -1,6 +1,6 @@
 export type LegalAcceptResult =
   | {
-      pathname: '/otp-entry';
+      pathname: '/verify-number';
       params: { phoneNumber: string; displayPhone: string };
     }
   | { pathname: '/(tabs)' }
@@ -19,7 +19,7 @@ export function resolveLegalAcceptResult(input: {
 }): LegalAcceptResult {
   if (input.phoneNumber.length > 0) {
     return {
-      pathname: '/otp-entry',
+      pathname: '/verify-number',
       params: {
         phoneNumber: input.phoneNumber,
         displayPhone: input.displayPhone,
