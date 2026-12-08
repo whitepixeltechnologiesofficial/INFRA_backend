@@ -56,6 +56,85 @@ export function clearWebSession(): void {
 }
 
 /**
+ * S4-B8 — Remove a normal-user session that holds an admin token.
+ *
+ * An earlier build wrote the dashboard token into `sealine.webSession.v1`.
+ * The admin branch now uses its own slot, but existing browsers can still
+ * carry that contaminated session. Calling this whenever an admin session is
+ * saved or loaded evicts it before the user branch can use it.
+ */
+export function clearWebSessionIfTokenMatches(token: string): void {
+  const web = loadWebSession();
+  if (web && web.accessToken === token) clearWebSession();
+}
+
+// S4-B8 — Admin session (separate from web session)
+const ADMIN_SESSION_KEY = "sealine.adminSession.v1";
+
+export type AdminSession = {
+  adminId: string;
+  email: string;
+  role: string;
+  token: string;
+};
+
+function isAdminSession(v: unknown): v is AdminSession {
+  const s = v as Partial<AdminSession> | null;
+  return (
+    !!s &&
+    typeof s.adminId === "string" &&
+    typeof s.email === "string" &&
+    typeof s.role === "string" &&
+    typeof s.token === "string"
+  );
+}
+
+export function loadAdminSession(): AdminSession | null {
+  try {
+    const raw = window.localStorage.getItem(ADMIN_SESSION_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isAdminSession(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAdminSession(session: AdminSession): void {
+  try {
+    window.localStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    /* storage blocked */
+  }
+  // Do not leave a legacy admin token in the normal user session slot.
+  clearWebSessionIfTokenMatches(session.token);
+}
+
+export function clearAdminSession(): void {
+  let adminToken: string | null = null;
+  try {
+    const raw = window.localStorage.getItem(ADMIN_SESSION_KEY);
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (isAdminSession(parsed)) adminToken = parsed.token;
+    }
+  } catch {
+    /* ignore */
+  }
+
+  try {
+    window.localStorage.removeItem(ADMIN_SESSION_KEY);
+  } catch {
+    /* ignore */
+  }
+
+  // S4-B8: an earlier build wrote the admin token into the normal user
+  // session slot. Clear that contamination on logout so the user branch
+  // never starts with an admin token.
+  if (adminToken) clearWebSessionIfTokenMatches(adminToken);
+}
+
+/**
  * The public identity key Web registers when linking.
  *
  * STUB until the real encryption engine is switched on after the security

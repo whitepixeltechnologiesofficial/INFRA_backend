@@ -1,8 +1,9 @@
 "use client";
 
-// S4-B5 — Web chat list (matching Phase 5 prototype)
+// S4-B5/S4-B6 — Web chat list (matching Phase 5 prototype)
 
 import { useEffect, useState, type JSX } from "react";
+import { useRouter } from "next/navigation";
 import { loadWebSession, type WebSession } from "../lib/web-session";
 import { getChatList, type Conversation } from "../lib/api";
 import { Seal } from "./seal";
@@ -15,6 +16,7 @@ export function ChatList({
   session: WebSession;
   onLoggedOut: () => void;
 }): JSX.Element {
+  const router = useRouter();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [loading, setLoading] = useState(true);
   const [showNewChat, setShowNewChat] = useState(false);
@@ -48,6 +50,10 @@ export function ChatList({
       /* ignore */
     }
     onLoggedOut();
+  };
+
+  const openConversation = (partnerUserId: string) => {
+    router.push(`/wpt/conversation/${partnerUserId}`);
   };
 
   if (loading) {
@@ -93,30 +99,36 @@ export function ChatList({
         ) : (
           <ul className="chat-list-items" role="list">
             {conversations.map((conv) => (
-              <li key={conv.userId} className="chat-list-item">
-                <div className="chat-list-item-avatar">
-                  {conv.photo ? (
-                    <img src={conv.photo} alt="" width={40} height={40} />
-                  ) : (
-                    <div className="chat-list-item-avatar-placeholder">
-                      <Icon name="person" size={20} />
-                    </div>
-                  )}
-                </div>
-                <div className="chat-list-item-content">
-                  <div className="chat-list-item-header">
-                    <span className="chat-list-item-name">{conv.name}</span>
-                    <time className="chat-list-item-time" dateTime={conv.lastMessageAt}>
-                      {formatTime(conv.lastMessageAt)}
-                    </time>
+              <li key={conv.userId}>
+                <button
+                  type="button"
+                  className="chat-list-item"
+                  onClick={() => openConversation(conv.userId)}
+                >
+                  <div className="chat-list-item-avatar">
+                    {conv.photo ? (
+                      <img src={conv.photo} alt="" width={40} height={40} />
+                    ) : (
+                      <div className="chat-list-item-avatar-placeholder">
+                        <Icon name="person" size={20} />
+                      </div>
+                    )}
                   </div>
-                  <p className="chat-list-item-preview">
-                    {conv.about ?? "No status"}
-                  </p>
-                  {conv.unreadCount > 0 && (
-                    <span className="chat-list-item-badge">{conv.unreadCount}</span>
-                  )}
-                </div>
+                  <div className="chat-list-item-content">
+                    <div className="chat-list-item-header">
+                      <span className="chat-list-item-name">{conv.name}</span>
+                      <time className="chat-list-item-time" dateTime={conv.lastMessageAt}>
+                        {formatTime(conv.lastMessageAt)}
+                      </time>
+                    </div>
+                    <p className="chat-list-item-preview">
+                      {conv.about ?? "No status"}
+                    </p>
+                    {conv.unreadCount > 0 && (
+                      <span className="chat-list-item-badge">{conv.unreadCount}</span>
+                    )}
+                  </div>
+                </button>
               </li>
             ))}
           </ul>
@@ -139,7 +151,7 @@ export function ChatList({
   );
 }
 
-function formatTime(iso: string): string {
+export function formatTime(iso: string): string {
   const date = new Date(iso);
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
@@ -154,7 +166,7 @@ function formatTime(iso: string): string {
   return date.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
-// S4-B5 — New Chat panel (contacts from phone sync, no invite)
+// S4-B5/S4-B6 — New Chat panel (contacts from phone sync, no invite)
 function NewChatPanel({
   onClose,
   onContactSelect,
@@ -162,6 +174,7 @@ function NewChatPanel({
   onClose: () => void;
   onContactSelect: () => void;
 }): JSX.Element {
+  const router = useRouter();
   const [matches, setMatches] = useState<ContactMatch[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -192,6 +205,12 @@ function NewChatPanel({
     } finally {
       setLoading(false);
     }
+  };
+
+  const openConversation = (partnerUserId: string) => {
+    onClose();
+    onContactSelect();
+    router.push(`/wpt/conversation/${partnerUserId}`);
   };
 
   if (loading) {
@@ -244,7 +263,7 @@ function NewChatPanel({
                 <button
                   type="button"
                   className="new-chat-start"
-                  onClick={() => onContactSelect()}
+                  onClick={() => openConversation(match.userId)}
                 >
                   <Icon name="chatbubbles" size={20} />
                 </button>

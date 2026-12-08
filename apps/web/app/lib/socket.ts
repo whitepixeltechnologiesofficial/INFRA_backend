@@ -1,6 +1,7 @@
-// S4-B4 — Shared socket.io connection for the main namespace.
+// S4-B4/S4-B6 — Shared socket.io connection for the main namespace.
 // Web connects here when it has a valid session to receive force_logout
 // (pushed when a new browser links, or when the phone re-logs-in).
+// Also handles real-time messages and message status updates.
 
 import { io, type Socket } from "socket.io-client";
 import { BACKEND_URL, SOCKET_PATH } from "./config";
@@ -64,4 +65,45 @@ export function onForceLogout(handler: () => void): () => void {
   if (!s) return () => {};
   s.on("force_logout", handler);
   return () => s.off("force_logout", handler);
+}
+
+// S4-B6 — Listen for incoming messages (1:1 and group)
+export interface IncomingMessage {
+  id: string;
+  senderDeviceId: string;
+  senderUserId?: string | null;
+  ciphertext: string;
+  messageType: string;
+  sizeBytes: number;
+  createdAt: string;
+  expiresAt: string;
+  clientMessageId: string | null;
+  groupId: string | null;
+}
+
+export function onMessage(handler: (msg: IncomingMessage) => void): () => void {
+  const s = getMainSocket();
+  if (!s) return () => {};
+  s.on("message", handler);
+  return () => s.off("message", handler);
+}
+
+// S4-B6 — Listen for message status updates (sent -> delivered -> read / failed)
+export interface MessageStatusEvent {
+  clientMessageId: string;
+  recipientUserId: string;
+  state: "sent" | "delivered" | "read" | "failed";
+  sentAt: string;
+  deliveredAt: string | null;
+  readAt: string | null;
+  failedAt: string | null;
+  failureReason: string | null;
+  updatedAt: string;
+}
+
+export function onMessageStatus(handler: (status: MessageStatusEvent) => void): () => void {
+  const s = getMainSocket();
+  if (!s) return () => {};
+  s.on("message_status", handler);
+  return () => s.off("message_status", handler);
 }

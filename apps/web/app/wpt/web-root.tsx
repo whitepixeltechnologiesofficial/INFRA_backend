@@ -9,14 +9,22 @@
 // receive force_logout (pushed when a new browser links or phone re-logs in).
 
 import { useCallback, useEffect, useState, type JSX } from "react";
-import { loadWebSession, type WebSession } from "../lib/web-session";
+import { loadWebSession, clearWebSession, type WebSession } from "../lib/web-session";
 import { LinkGate } from "./link-gate";
 import { LinkedHome } from "./linked-home";
 import { connectMainSocket, disconnectMainSocket, onForceLogout } from "../lib/socket";
+import { runCryptoSelfCheck } from "../lib/message-crypto";
 
 export function WebRoot(): JSX.Element | null {
   // undefined = still reading storage (first render on the client)
   const [session, setSession] = useState<WebSession | null | undefined>(undefined);
+
+  // S4-B7: dev-only crypto self-check in the browser console
+  useEffect(() => {
+    if (process.env.NODE_ENV === "development") {
+      void runCryptoSelfCheck();
+    }
+  }, []);
 
   useEffect(() => {
     const s = loadWebSession();
@@ -32,6 +40,9 @@ export function WebRoot(): JSX.Element | null {
     if (!session) return;
     const cleanup = onForceLogout(() => {
       console.log("[web-root] force_logout received");
+      // S4-B4/B8: evict the stored token too. Without this, a refresh would
+      // restore the browser that another device just forced out.
+      clearWebSession();
       setSession(null);
     });
     return cleanup;

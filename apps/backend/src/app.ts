@@ -17,6 +17,7 @@ import linkingRoutes from "./routes/linking.js";
 import contactsRoutes from "./routes/contacts.js";
 import chatsRoutes from "./routes/chats.js";
 import contactSyncRoutes from "./routes/contact-sync.js";
+import adminRoutes from "./routes/admin.js";
 import { smsGatewayWebhook } from "./routes/sms-gateway-webhook.js";
 import { drainQueuedMessages } from "./ws/offline-drain.js";
 import {
@@ -107,6 +108,7 @@ app.use((req, res, next) => {
   app.use(`/api/${API_VERSION}/contacts`, contactsRoutes);
   app.use(`/api/${API_VERSION}/chats`, chatsRoutes);
   app.use(`/api/${API_VERSION}/onboarding`, contactSyncRoutes);
+  app.use(`/api/${API_VERSION}/admin`, adminRoutes);
 
   const httpServer = createServer(app);
 

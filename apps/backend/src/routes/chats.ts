@@ -5,7 +5,7 @@
  */
 
 import { Router, Request, Response } from "express";
-import { and, eq, or, desc, sql, inArray } from "drizzle-orm";
+import { and, eq, or, desc, sql, inArray, isNull } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { users } from "../db/users-schema.js";
 import { devices } from "../db/devices-schema.js";
@@ -57,9 +57,14 @@ router.post(
         .from(pendingMessages)
         .leftJoin(devices, eq(devices.id, pendingMessages.senderDeviceId))
         .where(
-          or(
-            inArray(pendingMessages.senderDeviceId, deviceIds),
-            inArray(pendingMessages.recipientDeviceId, deviceIds),
+          and(
+            or(
+              inArray(pendingMessages.senderDeviceId, deviceIds),
+              inArray(pendingMessages.recipientDeviceId, deviceIds),
+            ),
+            // B5/B6: the web list is 1:1 only. Group fan-out rows carry
+            // recipient_group_id and must not surface as direct conversations.
+            isNull(pendingMessages.recipientGroupId),
           ),
         )
         .orderBy(desc(pendingMessages.createdAt))
@@ -117,6 +122,10 @@ router.post(
               and(
                 eq(pendingMessages.recipientUserId, authUserId),
                 eq(devices.userId, partnerId),
+                // Only this browser's queue rows: counting the phone's rows
+                // would show unread badges for messages Web cannot fetch.
+                inArray(pendingMessages.recipientDeviceId, deviceIds),
+                isNull(pendingMessages.recipientGroupId),
                 sql`${pendingMessages.deliveredAt} IS NULL`,
               ),
             );
