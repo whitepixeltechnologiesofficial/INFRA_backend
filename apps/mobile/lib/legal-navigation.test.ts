@@ -33,7 +33,7 @@ check('splash proceeds to legal acceptance when the device is logged out', () =>
   });
 });
 
-check('accepting a pending flow continues to OTP', () => {
+check('accepting a pending flow continues to number verification', () => {
   assertDeepEqual(
     resolveLegalAcceptResult({
       phoneNumber: '+15551234567',
@@ -41,7 +41,7 @@ check('accepting a pending flow continues to OTP', () => {
       hasSession: false,
     }),
     {
-      pathname: '/otp-entry',
+      pathname: '/verify-number',
       params: { phoneNumber: '+15551234567', displayPhone: '+1 555 123 4567' },
     },
   );

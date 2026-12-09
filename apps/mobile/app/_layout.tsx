@@ -10,7 +10,7 @@ import { SessionProvider, useSessionContext } from '@/providers/SessionProvider'
 import { runCryptoSelfCheck } from '@/lib/message-crypto';
 
 // ONB-1.1 — the ONLY screens you may open without being logged in.
-const PUBLIC_SCREENS = ['index', 'splash', 'legal-acceptance', 'phone-entry', 'otp-entry'];
+const PUBLIC_SCREENS = ['index', 'splash', 'legal-acceptance', 'phone-entry', 'verify-number'];
 
 // Door guard: if you are not logged in and you are on any other screen,
 // go back to the splash screen. Works for taps, back buttons AND deep links.
@@ -80,7 +80,7 @@ function RootLayoutInner() {
           <Stack.Screen name="index" options={{ headerShown: false }} />
           <Stack.Screen name="phone-entry" options={{ headerShown: false }} />
           <Stack.Screen name="legal-acceptance" options={{ headerShown: false }} />
-          <Stack.Screen name="otp-entry" options={{ headerShown: false }} />
+          <Stack.Screen name="verify-number" options={{ headerShown: false }} />
           <Stack.Screen name="profile-setup" options={{ headerShown: false }} />
           <Stack.Screen name="settings" options={{ headerShown: false }} />
           <Stack.Screen name="scan" options={{ headerShown: false, animation: 'slide_from_bottom' }} />
