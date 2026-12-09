@@ -35,6 +35,9 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck
 
+      - name: Unit tests
+        run: pnpm run test
+
 # NOTE: this workflow enforces "lint + typecheck on every PR" from §5.
 # It does NOT enforce "main always deployable / PR review required" —
 # that half of §5 is a GitHub *repo setting* (Settings > Branches > branch
