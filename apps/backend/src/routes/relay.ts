@@ -476,6 +476,8 @@ router.post("/send", async (req: Request, res: Response) => {
         pushed = pushToDevice(row.recipientUserId, row.recipientDeviceId, "message", {
           id: row.id,
           senderDeviceId: authDeviceId,
+          // S4-B6: Web and the phone file the message under the sender's chat.
+          senderUserId: authUserId,
           ciphertext: targets[i]!.ciphertext.toString("hex"),
           messageType: msgType,
           sizeBytes: targets[i]!.ciphertext.length,
@@ -528,6 +530,7 @@ router.post("/poll", async (req: Request, res: Response) => {
         clientMessageId: pendingMessages.clientMessageId,
         recipientGroupId: pendingMessages.recipientGroupId,
         senderPhone: users.phoneNumber,
+        senderUserId: devices.userId,
       })
       .from(pendingMessages)
       .leftJoin(devices, eq(pendingMessages.senderDeviceId, devices.id))
@@ -559,6 +562,7 @@ router.post("/poll", async (req: Request, res: Response) => {
       messages: visible.map((r) => ({
         id: r.id,
         senderDeviceId: r.senderDeviceId,
+        senderUserId: r.senderUserId,
         ciphertext: r.ciphertext ? r.ciphertext.toString("hex") : null,
         messageType: r.messageType,
         sizeBytes: r.sizeBytes,

@@ -14,6 +14,8 @@ import relayRoutes from "./routes/relay.js";
 import messageStatusRoutes from "./routes/message-status.js";
 import prekeysRoutes from "./routes/prekeys.js";
 import linkingRoutes from "./routes/linking.js";
+import contactsRoutes from "./routes/contacts.js";
+import adminRoutes from "./routes/admin.js";
 import { smsGatewayWebhook } from "./routes/sms-gateway-webhook.js";
 import { drainQueuedMessages } from "./ws/offline-drain.js";
 import {
@@ -101,6 +103,9 @@ app.use((req, res, next) => {
   app.use(`/api/${API_VERSION}/relay`, relayRoutes);
   app.use(`/api/${API_VERSION}/prekeys`, prekeysRoutes);
   app.use(`/api/${API_VERSION}/linking`, linkingRoutes);
+  app.use(`/api/${API_VERSION}/contacts`, contactsRoutes);
+  // S4-B8: dashboard login + read-only reports list (MANDATORY EXTRA REVIEW).
+  app.use(`/api/${API_VERSION}/admin`, adminRoutes);
 
   const httpServer = createServer(app);
 
