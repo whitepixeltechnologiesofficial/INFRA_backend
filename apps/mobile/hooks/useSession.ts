@@ -14,6 +14,7 @@ import { onboardingApi } from '@/api/onboardingApi';
 import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import { Platform, AppState, AppStateStatus } from 'react-native';
+import { clearLocalData } from '@/lib/local-data';
 
 const getDeviceName = (): string => {
   const platform = Platform.OS === 'ios' ? 'iPhone' : 'Android';
@@ -110,6 +111,7 @@ export const useSession = () => {
    * SPLASH screen by itself.
    */
   const silentLogout = async () => {
+    await clearLocalData(); // S4-C4: contacts (S4-C5: chats) of this account
     await SecureStore.deleteItemAsync('userId');
     await SecureStore.deleteItemAsync('deviceId');
     await SecureStore.deleteItemAsync('accessToken');
@@ -175,6 +177,7 @@ export const useSession = () => {
   };
 
   const logout = async () => {
+    await clearLocalData();
     await SecureStore.deleteItemAsync('userId');
     await SecureStore.deleteItemAsync('deviceId');
     await SecureStore.deleteItemAsync('accessToken');
