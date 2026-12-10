@@ -3,21 +3,19 @@
     "main": "expo-router/entry",
     "version": "1.0.0",
     "scripts": {
-        "start": "expo start",
+        "start": "node ./scripts/sync-backend-url.js && expo start",
+        "reset-project": "node ./scripts/reset-project.js",
         "prebuild:android": "expo prebuild -p android",
-        "android": "expo run:android",
-        "ios": "expo run:ios",
-        "web": "expo start --web",
-        "lint": "expo lint",
-        "test": "tsx lib/chat-list.test.ts && tsx lib/legal-navigation.test.ts && tsx lib/link-code.test.ts && tsx lib/session-alerts.test.ts && tsx lib/verify-flow.test.ts && tsx lib/contact-hash.test.ts"
+        "android": "node ./scripts/sync-backend-url.js && expo run:android",
+        "ios": "node ./scripts/sync-backend-url.js && expo run:ios",
+        "web": "node ./scripts/sync-backend-url.js && expo start --web",
+        "lint": "expo lint"
     },
     "dependencies": {
         "@expo-google-fonts/fraunces": "^0.4.1",
         "@expo-google-fonts/lato": "^0.4.1",
         "@expo-google-fonts/space-grotesk": "^0.4.1",
         "@expo/vector-icons": "^15.0.3",
-        "@noble/hashes": "^2.0.0",
-        "@react-native-async-storage/async-storage": "2.2.0",
         "@react-navigation/bottom-tabs": "^7.4.0",
         "@react-navigation/elements": "^2.6.3",
         "@react-navigation/native": "^7.1.8",

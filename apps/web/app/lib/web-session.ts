@@ -13,7 +13,7 @@ export type WebSession = {
   sessionId: string;
 };
 
-const SESSION_KEY = "sealine.webSession.v1";
+export const SESSION_KEY = "sealine.webSession.v1";
 const IDENTITY_KEY = "sealine.webIdentity.v1";
 
 function isWebSession(v: unknown): v is WebSession {

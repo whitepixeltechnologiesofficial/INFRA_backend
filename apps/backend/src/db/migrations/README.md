@@ -19,3 +19,4 @@ Reserved numbers (Sprint 3.5)
 
 024: Team Alpha, card A4 (test tables to their own schema)
 027: Team Beta, card S4-B1 (phone_verifications, reverse-SMS)
+028: Team Beta, card S4-B5 (contact_matches; drops contact_hashes.contact_name)

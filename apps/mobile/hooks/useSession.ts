@@ -11,7 +11,6 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { onboardingApi } from '@/api/onboardingApi';
-import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import { Platform, AppState, AppStateStatus } from 'react-native';
 import { clearLocalData } from '@/lib/local-data';
@@ -104,7 +103,7 @@ export const useSession = () => {
   };
 
   /**
-   * §7.3 — Silent logout for an OLD device (PRD 5.2/5.3).
+   * S4-B4 — Silent logout for an OLD device (PRD 5.2/5.3).
    * Used by the force_logout push AND by the resume-time check.
    * NO alert, NO message, NO navigation here: setting isAuthenticated to
    * false lets the AuthGate in app/_layout.tsx send the phone back to the
@@ -188,7 +187,6 @@ export const useSession = () => {
     setDeviceId(null);
     setDisplayPhone(null);
     setSessionValid(false);
-    router.replace('/phone-entry');
   };
 
   /** Re-read SecureStore and re-validate — call after a login writes tokens. */

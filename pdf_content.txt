@@ -1,0 +1,4586 @@
+S4-B4 TO B10
+Now writing the B4 code.
+Now the shared test helpers and the B4 end-to-end test.
+Now the contacts route.
+Backend change for B6 (sender's user id on every delivered message):
+Now the chat-store tweak and the messaging engine.
+Now the full repo checks (lint, typecheck, tests, production build, DB rebuild from empty).
+S4-B4 (fix) — One browser at a time: logout sticks, 
+closed browsers, 1-hour token — Helping Doc
+WHAT YOU ARE FIXING
+Your S4-B4 (PR #78) is merged and the main idea works: when a new browser links, the old browser gets 
+force_logout and goes back to the QR screen. A review on 9 Dec found three gaps:
+Field
+Detail
+Task number
+S4-B4 (fix)
+Task name
+One browser at a time — finish it: logout sticks, 
+closed browsers, 1-hour token
+Team
+Team Beta (Pravan & Jenslin)
+Track
+Web
+Sprint
+Sprint 4
+Priority
+Must have
+Due
+7 Dec 2026, 11:59 PM (passed — finish as soon as 
+possible)
+Branch
+s4/b4-session-fix
+Depends on
+S4-B3 and your S4-B4 (PR #78) — both merged
+Blocks
+S4-B5 (uses the new api-client.ts )
+Planka card
+S4-B4 — One session per account
+WHAT THE FIX DOES
+New app/lib/api-client.ts : every backend call goes through it. On a 401 it refreshes the 
+token once ( POST /onboarding/refresh ) and retries. When the session is really over, it calls 
+endSession() : storage is cleared and the app shows the QR screen.
+Only one refresh at a time, even across tabs ( navigator.locks ). Two tabs refreshing with the 
+same refresh token look like token theft to the backend, which then ends that browser's session. 
+Your test will prove this.
+socket.ts : force_logout → endSession() . "Session revoked" (or any session error) → 
+endSession() . "Invalid token" (expired) → refresh, then reconnect. Every reconnect sends the 
+newest token.
+web-root.tsx : listens for "session ended", and follows another tab that logged out.
+The phone is never touched by any of this.
+WHY (references)
+PRD 5.4: Web returns to its QR screen and cannot stay active.
+TAD §9.5: the socket checks sessions.revoked_at at connect time. That is exactly the 
+"Session revoked" message we now handle.
+TAD §12.5: the session survives closing the tab, so it must also be cleaned up when it ends.
+#
+Problem
+What the user sees
+1
+force_logout cleared the 
+screen but not localStorage .
+Press F5 on the kicked browser 
+→ it opens the account again 
+(PRD 5.4: "Web cannot remain 
+active"). Your B5–B8 branch 
+fixed this one, but that branch is 
+not being merged.
+2
+A browser that was closed when 
+it was kicked never finds out. On 
+its next start the backend 
+refuses its socket with 
+Session revoked , and the 
+app ignores that.
+The browser shows "linked" with 
+a dead session. Nothing works, 
+and there is no way back to the 
+QR code except clearing site 
+data.
+3
+The access token lives 1 hour
+(TAD §7.4) and nothing 
+refreshes it.
+One hour after linking, every call 
+fails with 401.
+STEPS
+Step 1 — Start a clean branch from main
+Your branch s4/b5-web-chat-list is NOT used. Leave it alone (S4-B10 archives it). Start from main:
+git checkout main
+git pull origin main
+git checkout -b s4/b4-session-fix
+pnpm install
+Step 2 — Edit apps/web/app/lib/web-session.ts
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find:
+};
+const SESSION_KEY = "sealine.webSession.v1";
+const IDENTITY_KEY = "sealine.webIdentity.v1";
+Replace with:
+};
+export const SESSION_KEY = "sealine.webSession.v1";
+const IDENTITY_KEY = "sealine.webIdentity.v1";
+Step 3 — Create apps/web/app/lib/api-client.ts
+New file. Paste exactly:
+// S4-B4 — Every call from Web to the backend goes through here.
+//
+// - Adds the access token.
+// - When the backend answers 401, refreshes the token ONCE and retries.
+//   The access token only lives 1 hour (TAD §7.4); without this the browser
+//   would stop working an hour after linking.
+// - Only one refresh runs at a time, even across several open tabs
+//   (navigator.locks). Two tabs refreshing with the same refresh token would
+//   look like token theft to the backend, and it would end the session.
+// - When the session is really over (revoked, or the refresh token is no
+//   longer valid), it clears the stored session and tells the app, which then
+//   shows the QR screen (TAD §12.2).
+import { API_BASE } from "./config";
+import { clearWebSession, loadWebSession, saveWebSession, type WebSession } from 
+"./web-session";
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly body: unknown;
+  constructor(status: number, code: string, body: unknown) {
+    super(code);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.body = body;
+  }
+}
+type Listener = () => void;
+const endedListeners = new Set<Listener>();
+/** Subscribe to "this browser's session is over". Returns the unsubscribe 
+function. */
+export function onSessionEnded(listener: Listener): () => void {
+  endedListeners.add(listener);
+  return () => {
+    endedListeners.delete(listener);
+  };
+}
+/** Forget the session on this browser and tell the app to show the QR screen. */
+export function endSession(): void {
+  clearWebSession();
+  for (const listener of [...endedListeners]) listener();
+}
+let refreshing: Promise<WebSession | null> | null = null;
+async function doRefresh(stale: WebSession): Promise<WebSession | null> {
+  const current = loadWebSession();
+  if (!current) return null;
+  // Another tab already rotated the token while we waited for the lock.
+  if (current.accessToken !== stale.accessToken) return current;
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/onboarding/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: current.refreshToken }),
+    });
+  } catch {
+    return current; // offline: keep the session, the next call tries again
+  }
+  if (res.status === 401) return null; // revoked, expired or reused: the session 
+is over
+  if (!res.ok) return current; // server trouble: keep the session
+  const data = (await res.json().catch(() => null)) as { accessToken?: unknown; 
+refreshToken?: unknown } | null;
+  if (!data || typeof data.accessToken !== "string" || typeof data.refreshToken !== 
+"string") {
+    return current;
+  }
+  const next: WebSession = { ...current, accessToken: data.accessToken, 
+refreshToken: data.refreshToken };
+  saveWebSession(next);
+  return next;
+}
+/**
+ * Get a fresh access token. Returns the new session, or null when the session
+ * is over (and then the app has already been told to show the QR screen).
+ */
+export async function refreshSession(stale: WebSession): Promise<WebSession | null> 
+{
+  if (!refreshing) {
+    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    // locks.request resolves with what the callback resolves with.
+    const run = locks
+      ? (locks.request("sealine-web-refresh", () => doRefresh(stale)) as unknown as 
+Promise<WebSession | null>)
+      : doRefresh(stale);
+    refreshing = run.finally(() => {
+      refreshing = null;
+    });
+  }
+  const result = await refreshing;
+  if (result === null) endSession();
+  return result;
+}
+async function send(path: string, session: WebSession, body: unknown): 
+Promise<Response> {
+  return fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.accessToken}`,
+    },
+    body: JSON.stringify(body ?? {}),
+  });
+}
+/**
+ * POST to the backend as this browser, e.g. apiPost("/relay/send", {...}).
+ * Throws ApiError for any non-2xx answer. Network errors are thrown as-is.
+ */
+export async function apiPost<T>(path: string, body: unknown = {}): Promise<T> {
+  let session = loadWebSession();
+  if (!session) {
+    endSession();
+    throw new ApiError(401, "NO_SESSION", null);
+  }
+  let res = await send(path, session, body);
+  if (res.status === 401) {
+    const next = await refreshSession(session);
+    if (!next) throw new ApiError(401, "SESSION_ENDED", null);
+    if (next.accessToken !== session.accessToken) {
+      session = next;
+      res = await send(path, session, body);
+    }
+  }
+  const data: unknown = await res.json().catch(() => null);
+  if (!res.ok) {
+    const code =
+      data && typeof (data as { error?: unknown }).error === "string"
+        ? (data as { error: string }).error
+        : `HTTP_${res.status}`;
+    throw new ApiError(res.status, code, data);
+  }
+  return data as T;
+}
+Step 4 — Replace apps/web/app/lib/socket.ts
+Delete everything in the file and paste exactly:
+// S4-B4 — The one live connection from this browser to the backend.
+//
+// It is how the backend tells this browser "you are logged out"
+// (force_logout, pushed when a newer browser links or the phone logs in
+// again) and, from S4-B6, how messages and status updates arrive.
+//
+// Rules this file enforces:
+// - force_logout ends the session: storage is cleared, so a reload shows the
+//   QR screen and never the old account (PRD 5.4).
+// - A browser that was CLOSED when it was logged out finds out on its next
+//   connect: the backend refuses the socket with "Session revoked" (TAD §9.5).
+// - An expired access token is refreshed and the socket reconnects by itself.
+import { io, type Socket } from "socket.io-client";
+import { BACKEND_URL, SOCKET_PATH } from "./config";
+import { endSession, refreshSession } from "./api-client";
+import { loadWebSession } from "./web-session";
+// connect_error messages from the backend (apps/backend/src/app.ts) that mean
+// "this session is over" rather than "try again".
+const SESSION_OVER = new Set([
+  "Authentication required",
+  "Session revoked",
+  "Session not found",
+  "Session userId mismatch",
+  "Token userId mismatch",
+  "Token deviceId mismatch",
+]);
+let socket: Socket | null = null;
+/** Open the connection (once). Returns null when there is no session. */
+export function connectMainSocket(): Socket | null {
+  if (socket) return socket;
+  if (!loadWebSession()) return null;
+  const s = io(BACKEND_URL, {
+    path: SOCKET_PATH,
+    transports: ["websocket"],
+    reconnection: true,
+    // A function, so every (re)connect sends the LATEST token from storage.
+    auth: (cb) => {
+      const current = loadWebSession();
+      cb(
+        current
+          ? { token: current.accessToken, userId: current.userId, deviceId: 
+current.deviceId }
+          : {},
+      );
+    },
+  });
+  s.on("force_logout", () => {
+    endSession();
+  });
+  s.on("connect_error", (err: Error) => {
+    if (SESSION_OVER.has(err.message)) {
+      endSession();
+      return;
+    }
+    if (err.message === "Invalid token") {
+      // Usually the 1-hour access token expired while the tab was asleep.
+      // A refused handshake is not retried by socket.io, so reconnect ourselves.
+      const current = loadWebSession();
+      if (!current) {
+        endSession();
+        return;
+      }
+      void refreshSession(current).then((next) => {
+        if (next && next.accessToken !== current.accessToken && socket === s) 
+s.connect();
+      });
+    }
+  });
+  socket = s;
+  return s;
+}
+/** Close the connection (log out, or session ended). */
+export function disconnectMainSocket(): void {
+  if (!socket) return;
+  socket.removeAllListeners();
+  socket.disconnect();
+  socket = null;
+}
+/** The open connection, or null. */
+export function getMainSocket(): Socket | null {
+  return socket;
+}
+/**
+ * Listen to one event on the open connection. Returns the unsubscribe
+ * function (a no-op when there is no connection).
+ */
+export function onSocketEvent<T>(event: string, handler: (payload: T) => void): () 
+=> void {
+  const s = socket;
+  if (!s) return () => {};
+  s.on(event, handler);
+  return () => {
+    s.off(event, handler);
+  };
+}
+Step 5 — Replace apps/web/app/wpt/web-root.tsx
+Delete everything in the file and paste exactly:
+"use client";
+// S4-B3/S4-B4 — TAD §12.2: Web has exactly two branches.
+//   valid session -> the app
+//   no session    -> the QR link screen
+// There is no third route.
+//
+// S4-B4: one browser at a time. The session ends (and this screen goes back
+// to the QR code) when:
+//   - the backend pushes force_logout (a newer browser linked, or the phone
+//     logged in again),
+//   - the backend refuses the socket because the session was revoked while
+//     this browser was closed,
+//   - the refresh token is no longer valid,
+//   - another tab of this browser logged out.
+import { useCallback, useEffect, useState, type JSX } from "react";
+import { SESSION_KEY, loadWebSession, type WebSession } from "../lib/web-session";
+import { onSessionEnded } from "../lib/api-client";
+import { connectMainSocket, disconnectMainSocket } from "../lib/socket";
+import { LinkGate } from "./link-gate";
+import { LinkedHome } from "./linked-home";
+export function WebRoot(): JSX.Element | null {
+  // undefined = still reading storage (first render on the client)
+  const [session, setSession] = useState<WebSession | null | undefined>(undefined);
+  useEffect(() => {
+    setSession(loadWebSession());
+  }, []);
+  // Any part of the app (socket, API calls) can end the session.
+  useEffect(
+    () =>
+      onSessionEnded(() => {
+        disconnectMainSocket();
+        setSession(null);
+      }),
+    [],
+  );
+  // Another tab logged out or was logged out: follow it.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === SESSION_KEY && e.newValue === null) {
+        disconnectMainSocket();
+        setSession(null);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+  // Linked: keep the live connection open.
+  const sessionId = session ? session.sessionId : null;
+  useEffect(() => {
+    if (!sessionId) return;
+    connectMainSocket();
+    return () => disconnectMainSocket();
+  }, [sessionId]);
+  const handleLinked = useCallback((s: WebSession) => setSession(s), []);
+  const handleLoggedOut = useCallback(() => {
+    disconnectMainSocket();
+    setSession(null);
+  }, []);
+  if (session === undefined) return null;
+  if (session) return <LinkedHome session={session} onLoggedOut={handleLoggedOut} 
+/>;
+  return <LinkGate onLinked={handleLinked} />;
+}
+Step 6 — Edit apps/web/app/wpt/linked-home.tsx
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find (1 of 2):
+import { useState, type JSX } from "react";
+import { API_BASE } from "../lib/config";
+import { clearWebSession, type WebSession } from "../lib/web-session";
+import { Seal } from "./seal";
+Replace with:
+import { useState, type JSX } from "react";
+import { apiPost } from "../lib/api-client";
+import { clearWebSession, type WebSession } from "../lib/web-session";
+import { Seal } from "./seal";
+Find (2 of 2):
+      // Tell the backend; even if this fails (offline, already revoked),
+      // this browser forgets the session.
+      await fetch(`${API_BASE}/linking/logoff`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.accessToken}`,
+        },
+        body: "{}",
+      });
+    } catch {
+      /* ignore */
+Replace with:
+      // Tell the backend; even if this fails (offline, already revoked),
+      // this browser forgets the session.
+      await apiPost("/linking/logoff");
+    } catch {
+      /* ignore */
+Step 7 — Create apps/web/scripts/e2e-helpers.ts
+New file. Paste exactly:
+/**
+ * Shared helpers for the Web end-to-end scripts (S4-B4, S4-B5, S4-B6).
+ *
+ * They play the phone and the browser exactly like the real apps:
+ *   - phoneLogin(): logs a phone in by reverse SMS (signed fake gateway webhook)
+ *   - linkBrowser(): a browser registers a QR token, the phone scans it
+ *   - mainSocket(): opens the browser's live connection (same auth as 
+app/lib/socket.ts)
+ *
+ * Needs (same values the backend runs with):
+ *   BACKEND_URL                 default http://localhost:4000
+ *   SMS_GATEWAY_WEBHOOK_SECRET  to sign the fake webhooks
+ * Use a backend running on your LOCAL database only.
+ */
+import { createHmac } from "node:crypto";
+import { io, type Socket } from "socket.io-client";
+import { generateLinkToken } from "../app/lib/link-code";
+export const BACKEND = (process.env.BACKEND_URL ?? 
+"http://localhost:4000").replace(/\/+$/, "");
+export const API = `${BACKEND}/api/v1`;
+const SECRET = process.env.SMS_GATEWAY_WEBHOOK_SECRET ?? "";
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Json = any;
+export type Phone = { phone: string; userId: string; accessToken: string; deviceId: 
+string };
+export type BrowserSession = {
+  accessToken: string;
+  refreshToken: string;
+  userId: string;
+  deviceId: string;
+  sessionId: string;
+};
+let passed = 0;
+let failed = 0;
+export function check(name: string, ok: boolean, detail?: unknown): void {
+  if (ok) {
+    passed++;
+    console.log(`  PASS  ${name}`);
+  } else {
+    failed++;
+    console.log(`  FAIL  ${name}${detail !== undefined ? `\n        -> 
+${JSON.stringify(detail)}` : ""}`);
+  }
+}
+export function finish(): never {
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed === 0 ? 0 : 1);
+}
+export function requireSecret(): void {
+  if (!SECRET) {
+    console.error("Set SMS_GATEWAY_WEBHOOK_SECRET first (same value as the 
+backend).");
+    process.exit(2);
+  }
+}
+export async function post(path: string, body: unknown, token?: string): Promise<{ 
+status: number; json: Json }> {
+  const r = await fetch(`${API}${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body ?? {}),
+  });
+  let json: Json = null;
+  try {
+    json = await r.json();
+  } catch {
+    json = null;
+  }
+  return { status: r.status, json };
+}
+export function randomPhone(): string {
+  return "+9196" + String(Math.floor(10_000_000 + Math.random() * 89_999_999));
+}
+/** Log a phone in by reverse SMS. A new number also gets a profile name. */
+export async function phoneLogin(phone: string, name?: string): Promise<Phone> {
+  await post("/onboarding/accept-legal", { phoneNumber: phone });
+  const start = await post("/onboarding/verify/start", { phoneNumber: phone, 
+platform: "android" });
+  if (start.status !== 200) throw new Error(`verify/start ${start.status} 
+${JSON.stringify(start.json)}`);
+  const body = JSON.stringify({
+    event: "sms:received",
+    payload: { message: start.json.smsText, phoneNumber: phone },
+  });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = createHmac("sha256", SECRET).update(body + ts).digest("hex");
+  const hook = await fetch(`${API}/webhooks/sms-gateway`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Signature": sig, "X-
+Timestamp": ts },
+    body,
+  });
+  if (hook.status !== 200) throw new Error(`webhook ${hook.status}`);
+  const done = await post("/onboarding/verify/check", {
+    verificationId: start.json.verificationId,
+    pollToken: start.json.pollToken,
+  });
+  if (done.json?.status !== "success") throw new Error(`verify/check 
+${JSON.stringify(done.json)}`);
+  const p: Phone = {
+    phone,
+    userId: done.json.userId,
+    accessToken: done.json.accessToken,
+    deviceId: done.json.deviceId,
+  };
+  if (name) {
+    const r = await post("/profile/create", { name }, p.accessToken);
+    if (r.status !== 200 && r.status !== 201) throw new Error(`profile/create 
+${r.status} ${JSON.stringify(r.json)}`);
+  }
+  return p;
+}
+/** A browser shows a QR code and the phone scans it. Returns the browser's 
+session. */
+export async function linkBrowser(phone: Phone): Promise<BrowserSession> {
+  const token = generateLinkToken();
+  const socket = io(`${BACKEND}/linking`, { path: "/realtime", transports: 
+["websocket"], reconnection: false });
+  const linked = new Promise<Json>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("no accountLinked within 5 s")), 
+5000);
+    socket.on("accountLinked", (p: Json) => {
+      clearTimeout(t);
+      resolve(p);
+    });
+  });
+  linked.catch(() => undefined);
+  await new Promise<void>((resolve, reject) => {
+    socket.on("connect_error", (e) => reject(e));
+    socket.on("connect", () => {
+      socket.emit("register", { token, identityPublicKey: `webstub_${token.slice(0, 
+16)}` }, (ack: Json) =>
+        ack?.ok ? resolve() : reject(new Error(`register refused: 
+${JSON.stringify(ack)}`)),
+      );
+    });
+  });
+  const r = await post("/linking/scan", { token }, phone.accessToken);
+  if (r.status !== 200) throw new Error(`linking/scan ${r.status} 
+${JSON.stringify(r.json)}`);
+  const s = await linked;
+  socket.disconnect();
+  return {
+    accessToken: s.accessToken,
+    refreshToken: s.refreshToken,
+    userId: s.userId,
+    deviceId: s.deviceId,
+    sessionId: s.sessionId,
+  };
+}
+/**
+ * Open a live connection with the same auth the web app sends.
+ * Resolves with the socket once connected, or rejects with the backend's
+ * refusal message (for example "Session revoked").
+ */
+export function mainSocket(auth: { accessToken: string; userId: string; deviceId: 
+string }): Promise<Socket> {
+  const socket = io(BACKEND, {
+    path: "/realtime",
+    transports: ["websocket"],
+    reconnection: false,
+    auth: { token: auth.accessToken, userId: auth.userId, deviceId: auth.deviceId 
+},
+  });
+  return new Promise((resolve, reject) => {
+    socket.on("connect", () => resolve(socket));
+    socket.on("connect_error", (e) => {
+      socket.disconnect();
+      reject(e);
+    });
+  });
+}
+/** Wait for one event on a socket, or fail after `ms`. */
+export function waitFor<T = Json>(socket: Socket, event: string, ms = 5000): 
+Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`no "${event}" within ${ms} ms`)), 
+ms);
+    socket.once(event, (payload: T) => {
+      clearTimeout(t);
+      resolve(payload);
+    });
+  });
+}
+export function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+Step 8 — Create apps/web/scripts/session-e2e.ts
+New file. Paste exactly:
+/**
+ * S4-B4 — One browser at a time: end-to-end test against a RUNNING backend.
+ *
+ * Checks the backend behaviour the web app's session code relies on:
+ *   1. a linked browser that is OPEN gets force_logout when a newer browser links;
+ *   2. a browser that was CLOSED at that moment is refused with "Session revoked"
+ *      when it comes back, and its refresh token no longer works;
+ *   3. the phone is never logged out by web linking;
+ *   4. the current browser can refresh its token (1-hour access tokens);
+ *   5. using an old refresh token twice ends that browser's session only.
+ *
+ * Run from the repo root:
+ *   pnpm --filter @wpt/web exec tsx scripts/session-e2e.ts
+ */
+import {
+  check,
+  finish,
+  linkBrowser,
+  mainSocket,
+  phoneLogin,
+  post,
+  randomPhone,
+  requireSecret,
+  waitFor,
+} from "./e2e-helpers";
+async function main() {
+  requireSecret();
+  console.log("S4-B4 one-browser-at-a-time end-to-end test\n");
+  const P = await phoneLogin(randomPhone(), "B4 Tester");
+  check("phone logged in", typeof P.accessToken === "string");
+  // ── 1. Open browser gets force_logout ──
+  const b1 = await linkBrowser(P);
+  const s1 = await mainSocket(b1);
+  check("browser 1 live connection opens", s1.connected);
+  const kicked = waitFor(s1, "force_logout");
+  const b2 = await linkBrowser(P);
+  const got = await kicked.then(() => true).catch(() => false);
+  check("browser 1 receives force_logout when browser 2 links", got);
+  s1.disconnect();
+  // ── 2. Closed browser comes back ──
+  const refused = await mainSocket(b1)
+    .then((s) => {
+      s.disconnect();
+      return "connected";
+    })
+    .catch((e: Error) => e.message);
+  check('browser 1 reconnect is refused with "Session revoked"', refused === 
+"Session revoked", refused);
+  let r = await post("/onboarding/refresh", { refreshToken: b1.refreshToken });
+  check("browser 1 refresh token no longer works -> 401", r.status === 401, r);
+  // ── 3. Phone untouched ──
+  r = await post("/onboarding/session/check", { deviceId: P.deviceId }, 
+P.accessToken);
+  check("the phone is still logged in", r.status === 200 && r.json.isValid === 
+true, r);
+  // ── 4. Browser 2 refreshes ──
+  r = await post("/onboarding/refresh", { refreshToken: b2.refreshToken });
+  check(
+    "browser 2 refresh -> 200 with a new access AND refresh token",
+    r.status === 200 && typeof r.json.accessToken === "string" && 
+r.json.refreshToken !== b2.refreshToken,
+    r,
+  );
+  const fresh = { ...b2, accessToken: r.json.accessToken as string, refreshToken: 
+r.json.refreshToken as string };
+  const s2 = await mainSocket(fresh).catch((e: Error) => e);
+  check("browser 2 connects with the refreshed token", !(s2 instanceof Error), s2 
+instanceof Error ? s2.message : "");
+  if (!(s2 instanceof Error)) s2.disconnect();
+  // ── 5. Old refresh token reused (what two tabs refreshing at once would do) ──
+  r = await post("/onboarding/refresh", { refreshToken: b2.refreshToken });
+  check("re-using browser 2's OLD refresh token -> 401 REFRESH_TOKEN_REUSE", 
+r.status === 401, r);
+  r = await post("/onboarding/refresh", { refreshToken: fresh.refreshToken });
+  check("...and that ends browser 2's session", r.status === 401, r);
+  r = await post("/onboarding/session/check", { deviceId: P.deviceId }, 
+P.accessToken);
+  check("...but the phone is still logged in", r.status === 200 && r.json.isValid 
+=== true, r);
+  finish();
+}
+main().catch((err) => {
+  console.error("\nCRASHED:", err instanceof Error ? err.message : err);
+  process.exit(1);
+});
+Step 9 — Run the repo checks
+pnpm run lint
+pnpm run typecheck
+pnpm run test
+pnpm --filter @wpt/web build
+✅ All four finish with no errors. (The mobile lint prints 9 old warnings; warnings are fine, errors are not.)
+Step 10 — Run the end-to-end tests
+Terminal 1 (your apps/backend/.env must point at your LOCAL Postgres, never Supabase):
+pnpm --filter @wpt/backend dev
+Terminal 2 (PowerShell), the same values as in apps/backend/.env :
+$env:SMS_GATEWAY_WEBHOOK_SECRET="<same as backend .env>"
+Then:
+pnpm --filter @wpt/web exec tsx scripts/linking-e2e.ts
+pnpm --filter @wpt/web exec tsx scripts/session-e2e.ts
+✅ 17 passed, 0 failed and 11 passed, 0 failed .
+Step 11 — Test it in two real browsers (record this)
+pnpm --filter @wpt/web dev , then use Chrome and Edge (or Chrome + an Incognito window):
+1. Link Chrome with the phone. ✅ Chrome shows "This browser is linked".
+2. Link Edge with the same phone. ✅ Chrome goes back to the QR screen within 2 seconds.
+3. Press F5 in Chrome. ✅ Still the QR screen (before the fix it showed the account again).
+4. Closed browser: link Chrome again, then close Chrome completely. Link Edge. Open Chrome again. 
+✅ Chrome shows the QR screen.
+5. Token refresh: while linked, open DevTools › Application › Local Storage › 
+sealine.webSession.v1 , change the last 4 letters of accessToken to AAAA , press F5. ✅ 
+Still linked, and the stored accessToken and refreshToken are both new values.
+6. Two tabs: open the linked site in two tabs, click Log out in one. ✅ The other tab goes to the QR 
+screen by itself.
+7. ✅ The phone stays logged in through all of it.
+Step 12 — Commit, push, PR, merge
+git add -A
+git status
+✅ git status lists only the files in the steps above. If anything else shows ( .env , videos, 
+Tasks.txt , notes), run git restore --staged <file> for it.
+git commit -m "S4-B4: session ends cleanly, token refresh, closed-browser logout"
+git push -u origin s4/b4-session-fix
+Open the PR into main . Your teammate reviews it against this page and approves. Merge it.
+DONE WHEN
+PR merged · both e2e scripts pass (screenshot on the card) · video of the "Test it in two real browsers" 
+step (items 1–7) attached to the Planka card · no phone number or token visible in the video.
+Sending S4-B5 now.
+Field
+Detail
+Task number
+S4-B5
+Task name
+Chat list + New Chat from contacts synced on the 
+server (no invite)
+Team
+Team Beta (Pravan & Jenslin)
+Track
+Web (plus one backend route)
+Sprint
+Sprint 4
+Priority
+Must have
+Due
+7 Dec 2026, 11:59 PM (passed — finish as soon as 
+possible)
+Branch
+s4/b5-chat-list
+Depends on
+S4-B4 (fix) merged
+Blocks
+S4-B6; Team Charlie's S4-C4 (the phone calls the 
+new POST /contacts/match )
+Planka card
+S4-B5 — Chat list from contacts already synced on 
+the server
+S4-B5 — Chat list + New Chat from synced contacts (no 
+invite) — Helping Doc
+WHY YOUR BRANCH IS NOT MERGED
+Your branch s4/b5-web-chat-list (commit "B5-B8", 8 Dec) was reviewed on 9 Dec. It cannot be 
+merged, because the contact and chat-list parts are built on a wrong idea of two tables. These are the 
+problems:
+#
+In your branch
+Why it is wrong
+1
+POST /onboarding/sync-
+contacts deletes the caller's 
+own row in contact_hashes , 
+then inserts the caller's address 
+book under the caller's user id.
+contact_hashes has exactly 
+one row per registered user: the 
+hash of their own number (TAD 
+§14.4). Your route makes the 
+caller undiscoverable and points 
+other people's numbers at the 
+caller. If it was ever called on 
+Supabase, the table is damaged 
+(the last step of this page 
+repairs it).
+2
+contact_name column added 
+to contact_hashes by hand 
+( add-contact-name.ts ), 
+filled with address-book names.
+TAD §14.5: the server never
+receives local contact names.
+3
+POST /contacts/match
+filters with 
+eq(contactHashes.userId,
+ authUserId) (comment 
+says "exclude self").
+eq means equal: it returns only
+the caller. It must be ne .
+4
+GET /contacts/my-
+matches returns the caller's 
+own rows.
+New Chat shows the user 
+themself under their contacts' 
+names; tapping one opens a 
+chat with yourself.
+5
+POST /chats/list builds 
+the chat list from 
+pending_messages .
+The server deletes a message 
+on delivery (TAD §9.2, PRD 
+§5.17). A chat would vanish 
+WHAT YOU ARE BUILDING
+Backend (one small route file + one table):
+POST /api/v1/contacts/match — the phone sends { phoneHashes: [...] } (up to 
+1,000 per call): SHA-256 of GLOBAL_SALT + the E.164 number, lowercase hex, made on the phone. 
+The answer is the registered users among them: { matches: [{ phoneHash, userId, 
+name }] } . It never returns the caller or banned accounts. The matched user ids are remembered 
+in the new table contact_matches . Manual number entry on the phone uses the same route with 
+one hash. Team Charlie's S4-C4 calls it.
+POST /api/v1/contacts/synced — Web gets { contacts: [{ userId, name }] } : 
+the people the phone matched, sorted by name.
+Migration 028_contact_matches.sql : the new table, and it drops your contact_name
+column.
+repair-contact-hashes.ts : puts contact_hashes back to one correct row per user.
+Web (Phase 5 prototype layout): rail · chat list · conversation area.
+from the list as soon as its 
+messages are read. Chat history 
+lives on the device only.
+6
+12 Next.js app/api/* routes 
+that just forward to the backend.
+Not needed (the browser calls 
+the backend directly, as B3 does) 
+and they add a second server in 
+the path.
+7
+1,136 new lines of CSS ( .chat-
+list-* , .new-chat-* , 
+.conversation-* ).
+The Phase 5 prototype classes 
+already exist in globals.css
+( sidebar , ch-row , panel , 
+nc-row , thread , …). We 
+reuse them.
+8
+Changes to mobile files 
+( useContactSync.ts , 
+settings.tsx , profile-
+setup.tsx , …).
+Mobile is Team Charlie's track 
+(S4-C4). Not part of this card.
+9
+Tasks.txt , S4-B1-team-
+beta.md , .tmp-inspect-
+db.cjs , a 25 MB .mp4
+committed to git.
+Never commit notes, temp 
+scripts or videos.
+Chat list: avatar, name, time ("09:41" / "Yesterday" / "Mon" / "12 Nov"), status icon of my last 
+message, preview, unread badge. Newest first. Search filters by name only (PRD 6.5: never inside 
+messages).
+Empty state with a "New chat" button (PRD 6.1). The unread badge clears when a chat is opened 
+(PRD 6.3).
+New Chat panel: the synced contacts, a search box, and a "not found" note for numbers. No invite 
+button and no Contacts permission (Web design lock).
+Chats are stored only in this browser ( localStorage , key sealine.chats.v1.<userId> ) 
+and wiped on logout.
+Log out button with a confirm box (rail on wide screens, list header on small screens).
+The conversation pane shows the header only. S4-B6 adds messages.
+STEPS
+Step 1 — Start a clean branch from main
+Your branch s4/b5-web-chat-list is NOT used. Leave it alone (S4-B10 archives it). Start from main:
+git checkout main
+git pull origin main
+git checkout -b s4/b5-chat-list
+pnpm install
+Step 2 — Create 
+apps/backend/src/db/migrations/028_contact_matches.sql
+New file. Paste exactly:
+-- ============================================================
+-- 028: contact_matches (Sprint 4, card S4-B5)
+--
+-- Web's New Chat shows the contacts the PHONE already synced
+-- (design lock: no browser Contacts permission, no invite on Web).
+-- When the phone matches its hashed address book
+-- (POST /api/v1/contacts/match), the backend keeps WHICH registered
+-- users matched — user ids only. Web reads this list with
+-- POST /api/v1/contacts/synced.
+--
+-- What is NOT stored (TAD §14.5): no phone numbers, no address-book
+-- names, no hashes of contacts who are not on Sealine.
+--
+-- Also removes contact_hashes.contact_name, a column added by hand
+-- on 5 Dec that stored address-book names on the server (not allowed
+-- by TAD §14.5).
+--
+-- Safe to run twice.
+-- ============================================================
+BEGIN;
+CREATE TABLE IF NOT EXISTS public.contact_matches (
+    owner_user_id    uuid        NOT NULL REFERENCES public.users (id) ON DELETE 
+CASCADE,
+    matched_user_id  uuid        NOT NULL REFERENCES public.users (id) ON DELETE 
+CASCADE,
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (owner_user_id, matched_user_id),
+    CONSTRAINT contact_matches_not_self CHECK (owner_user_id <> matched_user_id)
+);
+-- "Who has me in their contacts" lookups (account deletion, future features).
+CREATE INDEX IF NOT EXISTS idx_contact_matches_matched_user_id
+    ON public.contact_matches (matched_user_id);
+ALTER TABLE public.contact_hashes DROP COLUMN IF EXISTS contact_name;
+COMMIT;
+Step 3 — Edit apps/backend/src/db/migrations/README.md
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find:
+024: Team Alpha, card A4 (test tables to their own schema)
+027: Team Beta, card S4-B1 (phone_verifications, reverse-SMS)
+Replace with:
+024: Team Alpha, card A4 (test tables to their own schema)
+027: Team Beta, card S4-B1 (phone_verifications, reverse-SMS)
+028: Team Beta, card S4-B5 (contact_matches; drops contact_hashes.contact_name)
+Step 4 — Create apps/backend/src/db/contact-matches-schema.ts
+New file. Paste exactly:
+/**
+ * S4-B5 — contact_matches (migration 028).
+ *
+ * Which registered users the phone found in its address book
+ * (POST /contacts/match). Web's New Chat reads this list
+ * (POST /contacts/synced). User ids only — no numbers, no names.
+ */
+import { pgTable, uuid, timestamp, primaryKey, index } from "drizzle-orm/pg-core";
+import { users } from "./users-schema.js";
+export const contactMatches = pgTable(
+  "contact_matches",
+  {
+    ownerUserId: uuid("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    matchedUserId: uuid("matched_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true 
+}).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.ownerUserId, table.matchedUserId] }),
+    index("idx_contact_matches_matched_user_id").on(table.matchedUserId),
+  ],
+);
+Step 5 — Edit apps/backend/src/db/schema.ts
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find:
+export { chatMutes } from "./chat-mutes-schema.js";
+export { rateLimitCounters } from "./rate-limit-counters-schema.js";
+Replace with:
+export { chatMutes } from "./chat-mutes-schema.js";
+export { rateLimitCounters } from "./rate-limit-counters-schema.js";
+export { contactMatches } from "./contact-matches-schema.js";
+Step 6 — Create apps/backend/src/db/repair-contact-hashes.ts
+New file. Paste exactly:
+/**
+ * S4-B5 — Repair contact_hashes after the 5 Dec "sync-contacts" route.
+ *
+ * contact_hashes must hold exactly ONE row per registered user: the hash of
+ * that user's OWN number (TAD §14.4). The removed POST /onboarding/sync-contacts
+ * route did two harmful things when it was called:
+ *   - deleted the caller's own row (so nobody could find them any more), and
+ *   - inserted the hashes of the caller's address book under the CALLER's id
+ *     (so those numbers pointed at the wrong person, and their real owners
+ *     could not register that hash later).
+ *
+ * This script puts the table back to "one correct row per user".
+ *
+ * Usage (from the repo root; DATABASE_URL and GLOBAL_SALT must be the SAME
+ * values the backend runs with):
+ *   pnpm --filter @wpt/backend exec tsx src/db/repair-contact-hashes.ts           
+# dry run, changes nothing
+ *   pnpm --filter @wpt/backend exec tsx src/db/repair-contact-hashes.ts --apply   
+# makes the changes
+ */
+import "dotenv/config"; // reads apps/backend/.env
+import { getDb } from "./index.js";
+import { contactHashes } from "./contact-hashes-schema.js";
+import { users } from "./users-schema.js";
+import { phoneHash } from "../utils/phone-hash.js";
+import { inArray } from "drizzle-orm";
+async function main(): Promise<void> {
+  const apply = process.argv.includes("--apply");
+  const db = getDb();
+  const allUsers = await db.select({ id: users.id, phone: users.phoneNumber 
+}).from(users);
+  const ownerOf = new Map<string, string>(); // hash -> the user whose number it is
+  for (const u of allUsers) ownerOf.set(phoneHash(u.phone), u.id);
+  const rows = await db
+    .select({ phoneHash: contactHashes.phoneHash, userId: contactHashes.userId })
+    .from(contactHashes);
+  const wrong = rows.filter((r) => ownerOf.get(r.phoneHash) !== r.userId);
+  const wrongHashes = new Set(wrong.map((r) => r.phoneHash));
+  const correct = new Set(rows.filter((r) => !wrongHashes.has(r.phoneHash)).map((r) 
+=> r.phoneHash));
+  const missing = [...ownerOf.entries()]
+    .filter(([hash]) => !correct.has(hash))
+    .map(([hash, userId]) => ({ phoneHash: hash, userId }));
+  console.log(`users:                         ${allUsers.length}`);
+  console.log(`contact_hashes rows:           ${rows.length}`);
+  console.log(`rows pointing at wrong user:   ${wrong.length}   (will be 
+deleted)`);
+  console.log(`users missing their own row:   ${missing.length}   (will be 
+inserted)`);
+  if (wrong.length === 0 && missing.length === 0) {
+    console.log("\nNothing to repair. The table is correct.");
+    return;
+  }
+  if (!apply) {
+    console.log("\nDRY RUN: nothing was changed. Run again with --apply to 
+repair.");
+    return;
+  }
+  await db.transaction(async (tx) => {
+    const toDelete = [...wrongHashes];
+    for (let i = 0; i < toDelete.length; i += 500) {
+      await tx.delete(contactHashes).where(inArray(contactHashes.phoneHash, 
+toDelete.slice(i, i + 500)));
+    }
+    for (let i = 0; i < missing.length; i += 500) {
+      await tx.insert(contactHashes).values(missing.slice(i, i + 
+500)).onConflictDoNothing();
+    }
+  });
+  console.log("\nREPAIRED. Run the dry run again: it must say \"Nothing to 
+repair\".");
+}
+main()
+  .catch((err) => {
+    console.error("FAILED:", err instanceof Error ? err.message : err);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    void getDb().$client.end();
+  });
+Step 7 — Create apps/backend/src/routes/contacts.ts
+New file. Paste exactly:
+/**
+ * S4-B5 — Contact discovery (TAD §14).
+ *
+ * POST /contacts/match   (phone; also manual number entry, one hash)
+ *   Body: { phoneHashes: string[] }   1..1000 SHA-256 hex hashes of
+ *         SHA-256(GLOBAL_SALT + E.164 number), made ON THE PHONE.
+ *   200 -> { matches: Array<{ phoneHash, userId, name }> }
+ *   One indexed query against contact_hashes (each registered user's own
+ *   row, written at registration, TAD §14.4). Never returns the caller,
+ *   never returns banned accounts. The matched user ids are remembered in
+ *   contact_matches so Web can show them (design lock: Web has no Contacts
+ *   permission).
+ *
+ * POST /contacts/synced  (Web New Chat; the phone may use it too)
+ *   Body: {}
+ *   200 -> { contacts: Array<{ userId, name }> }   sorted by name
+ *
+ * Never sent to or stored on the server (TAD §14.5): raw numbers,
+ * address-book names, hashes of people who are not on Sealine.
+ */
+import { Router, type Request, type Response } from "express";
+import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { getDb } from "../db/index.js";
+import { contactHashes } from "../db/contact-hashes-schema.js";
+import { contactMatches } from "../db/contact-matches-schema.js";
+import { users } from "../db/users-schema.js";
+import { requireAuth } from "../middleware/auth.js";
+import { rateLimit } from "../middleware/rate-limit.js";
+const router: Router = Router();
+router.use(requireAuth);
+export const MAX_HASHES_PER_REQUEST = 1000;
+const HASH_RE = /^[0-9a-f]{64}$/;
+/** Valid body: 1..1000 lowercase SHA-256 hex strings. Returns them de-duplicated, 
+or null. */
+export function parsePhoneHashes(body: unknown): string[] | null {
+  const list = (body as { phoneHashes?: unknown } | null)?.phoneHashes;
+  if (!Array.isArray(list) || list.length === 0 || list.length > 
+MAX_HASHES_PER_REQUEST) return null;
+  if (!list.every((h) => typeof h === "string" && HASH_RE.test(h))) return null;
+  return [...new Set(list as string[])];
+}
+// TAD §14.2 / §17: rate-limit matching to slow down number guessing.
+const matchLimit = rateLimit({
+  maxRequests: 20,
+  windowMs: 60_000,
+  keyFn: (req) => `contacts-match:${req.res?.locals.auth?.sub ?? req.ip ?? 
+"unknown"}`,
+  message: "Too many contact lookups. Please wait a minute.",
+});
+router.post("/match", matchLimit, async (req: Request, res: Response) => {
+  try {
+    const authUserId = res.locals.auth!.sub;
+    const hashes = parsePhoneHashes(req.body);
+    if (!hashes) {
+      res.status(400).json({
+        error: "INVALID_PHONE_HASHES",
+        message: `phoneHashes must be 1..${MAX_HASHES_PER_REQUEST} SHA-256 hex 
+strings`,
+      });
+      return;
+    }
+    const db = getDb();
+    const rows = await db
+      .select({ phoneHash: contactHashes.phoneHash, userId: users.id, name: 
+users.name })
+      .from(contactHashes)
+      .innerJoin(users, eq(users.id, contactHashes.userId))
+      .where(
+        and(
+          inArray(contactHashes.phoneHash, hashes),
+          ne(contactHashes.userId, authUserId),
+          ne(users.accountStatus, "banned"),
+        ),
+      );
+    if (rows.length > 0) {
+      await db
+        .insert(contactMatches)
+        .values(rows.map((r) => ({ ownerUserId: authUserId, matchedUserId: r.userId 
+})))
+        .onConflictDoNothing();
+    }
+    res.json({ matches: rows });
+  } catch {
+    console.error("POST /contacts/match error");
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+const syncedLimit = rateLimit({
+  maxRequests: 30,
+  windowMs: 60_000,
+  keyFn: (req) => `contacts-synced:${req.res?.locals.auth?.sub ?? req.ip ?? 
+"unknown"}`,
+});
+router.post("/synced", syncedLimit, async (_req: Request, res: Response) => {
+  try {
+    const authUserId = res.locals.auth!.sub;
+    const db = getDb();
+    const contacts = await db
+      .select({ userId: users.id, name: users.name })
+      .from(contactMatches)
+      .innerJoin(users, eq(users.id, contactMatches.matchedUserId))
+      .where(and(eq(contactMatches.ownerUserId, authUserId), 
+ne(users.accountStatus, "banned")))
+      .orderBy(asc(users.name));
+    res.json({ contacts });
+  } catch {
+    console.error("POST /contacts/synced error");
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+export default router;
+Step 8 — Create apps/backend/src/routes/contacts.test.ts
+New file. Paste exactly:
+/**
+ * S4-B5 — unit test for the /contacts/match body check (no database needed).
+ * Run: pnpm --filter @wpt/backend exec tsx src/routes/contacts.test.ts
+ */
+import assert from "node:assert/strict";
+import { MAX_HASHES_PER_REQUEST, parsePhoneHashes } from "./contacts.js";
+const h = (c: string) => c.repeat(64);
+assert.deepEqual(parsePhoneHashes({ phoneHashes: [h("a"), h("b"), h("a")] }), 
+[h("a"), h("b")], "duplicates removed");
+assert.equal(parsePhoneHashes({}), null, "missing list");
+assert.equal(parsePhoneHashes({ phoneHashes: [] }), null, "empty list");
+assert.equal(parsePhoneHashes({ phoneHashes: "abc" }), null, "not a list");
+assert.equal(parsePhoneHashes({ phoneHashes: ["+919876543210"] }), null, "raw 
+number refused");
+assert.equal(parsePhoneHashes({ phoneHashes: [h("A")] }), null, "upper-case hex 
+refused");
+assert.equal(parsePhoneHashes({ phoneHashes: [h("a").slice(1)] }), null, "63 chars 
+refused");
+assert.equal(
+  parsePhoneHashes({ phoneHashes: Array.from({ length: MAX_HASHES_PER_REQUEST + 1 
+}, () => h("c")) }),
+  null,
+  "over the batch limit",
+);
+assert.equal(parsePhoneHashes(null), null, "null body");
+console.log("contacts.test.ts: all checks passed");
+Step 9 — Edit apps/backend/src/app.ts
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find (1 of 2):
+import prekeysRoutes from "./routes/prekeys.js";
+import linkingRoutes from "./routes/linking.js";
+import { smsGatewayWebhook } from "./routes/sms-gateway-webhook.js";
+import { drainQueuedMessages } from "./ws/offline-drain.js";
+Replace with:
+import prekeysRoutes from "./routes/prekeys.js";
+import linkingRoutes from "./routes/linking.js";
+import contactsRoutes from "./routes/contacts.js";
+import { smsGatewayWebhook } from "./routes/sms-gateway-webhook.js";
+import { drainQueuedMessages } from "./ws/offline-drain.js";
+Find (2 of 2):
+  app.use(`/api/${API_VERSION}/prekeys`, prekeysRoutes);
+  app.use(`/api/${API_VERSION}/linking`, linkingRoutes);
+  const httpServer = createServer(app);
+Replace with:
+  app.use(`/api/${API_VERSION}/prekeys`, prekeysRoutes);
+  app.use(`/api/${API_VERSION}/linking`, linkingRoutes);
+  app.use(`/api/${API_VERSION}/contacts`, contactsRoutes);
+  const httpServer = createServer(app);
+Step 10 — Edit apps/backend/package.json
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find:
+  "type": "module",
+  "scripts": {
+    "test": "tsx src/verification/reverse-sms.test.ts && tsx src/db/pool-
+guard.test.ts && tsx src/routes/relay-limits.test.ts && tsx src/routes/otp-verify-
+response.test.ts && tsx src/auth/post-remediation.test.ts && tsx src/utils/phone-
+hash.test.ts",
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+Replace with:
+  "type": "module",
+  "scripts": {
+    "test": "tsx src/verification/reverse-sms.test.ts && tsx src/db/pool-
+guard.test.ts && tsx src/routes/relay-limits.test.ts && tsx src/routes/otp-verify-
+response.test.ts && tsx src/auth/post-remediation.test.ts && tsx src/utils/phone-
+hash.test.ts && tsx src/routes/contacts.test.ts",
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+Step 11 — Create apps/web/app/lib/chat-store.ts
+New file. Paste exactly:
+// S4-B5 — This browser's chats and messages, kept ONLY in this browser.
+//
+// The server deletes a message as soon as it is delivered (TAD §9.2, PRD
+// §5.17), so chat history can never be read back from the backend. Web keeps
+// its own copy in localStorage, one key per account:
+//   sealine.chats.v1.<userId>
+// It is wiped when this browser logs out or is logged out (shared
+// computers). Only what THIS browser sent or received is here; it is not a
+// copy of the phone's history (known issue, see the web README).
+//
+// React screens read it with useChats() (useSyncExternalStore).
+import { useSyncExternalStore } from "react";
+/** PRD §5.5: red clock, green clock, grey circle, blue circle. */
+export type MessageStatus = "failed" | "sent" | "delivered" | "read";
+export type ChatMessage = {
+  /** clientMessageId (uuid) — the same id on the sender and the receiver. */
+  id: string;
+  mine: boolean;
+  text: string;
+  /** ISO time the message was written (mine) or created on the server (theirs). */
+  time: string;
+  /** Only for my messages. */
+  status?: MessageStatus;
+  /** Only for their messages: needed to send the read receipt. */
+  senderDeviceId?: string;
+  /** Only for their messages: the read receipt was accepted by the server. */
+  readReported?: boolean;
+};
+export type Chat = {
+  partnerUserId: string;
+  name: string;
+  messages: ChatMessage[];
+  unread: number;
+  /** ISO time of the last message, or of when the chat was opened. */
+  updatedAt: string;
+};
+export type ChatState = { chats: Record<string, Chat> };
+const PREFIX = "sealine.chats.v1.";
+const EMPTY: ChatState = { chats: {} };
+let ownerUserId: string | null = null;
+let state: ChatState = EMPTY;
+const listeners = new Set<() => void>();
+function storageKey(userId: string): string {
+  return `${PREFIX}${userId}`;
+}
+function isChatState(v: unknown): v is ChatState {
+  return !!v && typeof v === "object" && typeof (v as ChatState).chats === "object" 
+&& (v as ChatState).chats !== null;
+}
+function persist(): void {
+  if (!ownerUserId) return;
+  try {
+    window.localStorage.setItem(storageKey(ownerUserId), JSON.stringify(state));
+  } catch {
+    /* storage full or blocked: the chats still work until the tab closes */
+  }
+}
+function emit(): void {
+  for (const l of [...listeners]) l();
+}
+function commit(next: ChatState): void {
+  state = next;
+  persist();
+  emit();
+}
+/** Load the chats of the account this browser is linked to. Call once after 
+linking. */
+export function openChatStore(userId: string): void {
+  if (ownerUserId === userId) return;
+  ownerUserId = userId;
+  let loaded: ChatState = EMPTY;
+  try {
+    const raw = window.localStorage.getItem(storageKey(userId));
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (isChatState(parsed)) loaded = parsed;
+  } catch {
+    /* corrupt or blocked: start empty */
+  }
+  state = loaded;
+  emit();
+}
+/** Forget every account's chats on this browser (log out / logged out). */
+export function clearAllChats(): void {
+  ownerUserId = null;
+  state = EMPTY;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(PREFIX)) keys.push(k);
+    }
+    for (const k of keys) window.localStorage.removeItem(k);
+  } catch {
+    /* ignore */
+  }
+  emit();
+}
+export function getChatState(): ChatState {
+  return state;
+}
+export function subscribeChats(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+/** React hook: the current chats, re-rendering on every change. */
+export function useChats(): ChatState {
+  return useSyncExternalStore(subscribeChats, getChatState, () => EMPTY);
+}
+/** Create the chat if it does not exist yet; update the name if it is known now. 
+*/
+export function ensureChat(partnerUserId: string, name: string): Chat {
+  const existing = state.chats[partnerUserId];
+  if (existing) {
+    if (name && existing.name !== name) {
+      const updated = { ...existing, name };
+      commit({ chats: { ...state.chats, [partnerUserId]: updated } });
+      return updated;
+    }
+    return existing;
+  }
+  const chat: Chat = { partnerUserId, name, messages: [], unread: 0, updatedAt: new 
+Date().toISOString() };
+  commit({ chats: { ...state.chats, [partnerUserId]: chat } });
+  return chat;
+}
+/** Add a message (ignored if a message with the same id is already there). */
+export function addMessage(partnerUserId: string, fallbackName: string, message: 
+ChatMessage, countAsUnread: boolean): boolean {
+  const chat = state.chats[partnerUserId] ?? ensureChat(partnerUserId, 
+fallbackName);
+  if (chat.messages.some((m) => m.id === message.id)) return false;
+  const messages = [...chat.messages, message].sort((a, b) => 
+a.time.localeCompare(b.time));
+  const updated: Chat = {
+    ...chat,
+    messages,
+    unread: countAsUnread ? chat.unread + 1 : chat.unread,
+    updatedAt: message.time > chat.updatedAt ? message.time : chat.updatedAt,
+  };
+  commit({ chats: { ...state.chats, [partnerUserId]: updated } });
+  return true;
+}
+/** Change fields of one message. Returns false if it does not exist. */
+export function updateMessage(partnerUserId: string, messageId: string, patch: 
+Partial<ChatMessage>): boolean {
+  const chat = state.chats[partnerUserId];
+  if (!chat) return false;
+  let found = false;
+  const messages = chat.messages.map((m) => {
+    if (m.id !== messageId) return m;
+    found = true;
+    return { ...m, ...patch };
+  });
+  if (!found) return false;
+  commit({ chats: { ...state.chats, [partnerUserId]: { ...chat, messages } } });
+  return true;
+}
+/** Find one of MY messages by id, in any chat. */
+export function findMyMessage(messageId: string): { partnerUserId: string; message: 
+ChatMessage } | null {
+  for (const chat of Object.values(state.chats)) {
+    const message = chat.messages.find((m) => m.mine && m.id === messageId);
+    if (message) return { partnerUserId: chat.partnerUserId, message };
+  }
+  return null;
+}
+/** PRD 6.3: the unread badge clears when the chat is opened. */
+export function clearUnread(partnerUserId: string): void {
+  const chat = state.chats[partnerUserId];
+  if (!chat || chat.unread === 0) return;
+  commit({ chats: { ...state.chats, [partnerUserId]: { ...chat, unread: 0 } } });
+}
+/** Chats for the list, newest first. */
+export function sortedChats(s: ChatState): Chat[] {
+  return Object.values(s.chats).sort((a, b) => 
+b.updatedAt.localeCompare(a.updatedAt));
+}
+Step 12 — Edit apps/web/app/lib/api-client.ts
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find (1 of 2):
+import { API_BASE } from "./config";
+import { clearWebSession, loadWebSession, saveWebSession, type WebSession } from 
+"./web-session";
+Replace with:
+import { API_BASE } from "./config";
+import { clearAllChats } from "./chat-store";
+import { clearWebSession, loadWebSession, saveWebSession, type WebSession } from 
+"./web-session";
+Find (2 of 2):
+}
+/** Forget the session on this browser and tell the app to show the QR screen. */
+export function endSession(): void {
+  clearWebSession();
+  for (const listener of [...endedListeners]) listener();
+}
+Replace with:
+}
+/**
+ * Forget the session on this browser and tell the app to show the QR screen.
+ * S4-B5: also wipes this browser's chats (shared computers).
+ */
+export function endSession(): void {
+  clearWebSession();
+  clearAllChats();
+  for (const listener of [...endedListeners]) listener();
+}
+Step 13 — Create apps/web/app/wpt/ui.tsx
+New file. Paste exactly:
+// S4-B5 — Small pieces shared by the chat screens.
+import type { JSX } from "react";
+import type { MessageStatus } from "../lib/chat-store";
+export function cx(...parts: Array<string | false | null | undefined>): string {
+  return parts.filter(Boolean).join(" ");
+}
+export function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "?";
+  const first = words[0]!.charAt(0);
+  const last = words.length > 1 ? words[words.length - 1]!.charAt(0) : "";
+  return (first + last).toUpperCase();
+}
+function hueIndex(seed: string): number {
+  let h = 0;
+  for (let i = 0; i < seed.length; i += 1) h = (h * 31 + seed.charCodeAt(i)) % 
+9973;
+  return h % 8;
+}
+/** Gradient circle with initials (prototype .avatar-0 … .avatar-7). */
+export function Avatar({ seed, name, size = 42 }: { seed: string; name: string; 
+size?: number }): JSX.Element {
+  return (
+    <span
+      className={cx("avatar", `avatar-${hueIndex(seed)}`)}
+      style={{ width: size, height: size, fontSize: Math.round(size * 0.36) }}
+      aria-hidden="true"
+    >
+      {initials(name)}
+    </span>
+  );
+}
+/** Same colours as the mobile app (apps/mobile/components/message-status-
+icon.tsx). */
+export const STATUS_COLORS: Record<MessageStatus, string> = {
+  failed: "#E4574C",
+  sent: "#3FAE6B",
+  delivered: "#9AA0AC",
+  read: "#3E7CD6",
+};
+export const STATUS_LABELS: Record<MessageStatus, string> = {
+  failed: "Not sent",
+  sent: "Sent",
+  delivered: "Delivered",
+  read: "Read",
+};
+/** PRD §5.5: red clock, green clock, grey circle, blue circle. */
+export function StatusIcon({ status, size = 13 }: { status: MessageStatus; size?: 
+number }): JSX.Element {
+  const color = STATUS_COLORS[status];
+  const clock = status === "failed" || status === "sent";
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      role="img"
+      aria-label={STATUS_LABELS[status]}
+      data-status={status}
+    >
+      {clock ? (
+        <>
+          <circle cx="8" cy="8" r="6.5" fill="none" stroke={color} 
+strokeWidth="1.6" />
+          <path d="M8 4.5V8L10.5 9.5" stroke={color} strokeWidth="1.6" fill="none" 
+strokeLinecap="round" />
+        </>
+      ) : (
+        <circle cx="8" cy="8" r="6.5" fill={color} />
+      )}
+    </svg>
+  );
+}
+/** Chat list time: "09:41", "Yesterday", "Mon", "12 Nov". */
+export function listTime(iso: string, now: Date = new Date()): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), 
+x.getDate()).getTime();
+  const days = Math.round((startOf(now) - startOf(d)) / 86_400_000);
+  if (days <= 0) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-
+digit", hour12: false });
+  if (days === 1) return "Yesterday";
+  if (days < 7) return d.toLocaleDateString([], { weekday: "short" });
+  return d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+/** Message time inside a conversation: "09:41". */
+export function clockTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: 
+false });
+}
+Step 14 — Create apps/web/app/wpt/new-chat-panel.tsx
+New file. Paste exactly:
+"use client";
+// S4-B5 — New Chat panel (Phase 5 prototype, panel "new chat").
+//
+// Design lock (Web):
+//   - The list is the contacts the PHONE already synced, matched on the server
+//     (POST /contacts/synced). Web never asks for a Contacts permission.
+//   - There is NO invite option on Web. A number that is not in the list shows
+//     a plain "not found" note and nothing to tap.
+import { useEffect, useMemo, useState, type JSX } from "react";
+import { apiPost, ApiError } from "../lib/api-client";
+import { Icon } from "./icons";
+import { Avatar } from "./ui";
+export type SyncedContact = { userId: string; name: string };
+type Load = { state: "loading" } | { state: "ready"; contacts: SyncedContact[] } | 
+{ state: "error" };
+export function NewChatPanel({
+  onStart,
+  onClose,
+}: {
+  onStart: (contact: SyncedContact) => void;
+  onClose: () => void;
+}): JSX.Element {
+  const [load, setLoad] = useState<Load>({ state: "loading" });
+  const [q, setQ] = useState("");
+  const fetchContacts = () => {
+    setLoad({ state: "loading" });
+    apiPost<{ contacts: SyncedContact[] }>("/contacts/synced")
+      .then((r) => setLoad({ state: "ready", contacts: Array.isArray(r.contacts) ? 
+r.contacts : [] }))
+      .catch((err: unknown) => {
+        // A 401 here already sent the browser back to the QR screen.
+        if (err instanceof ApiError && err.status === 401) return;
+        setLoad({ state: "error" });
+      });
+  };
+  useEffect(fetchContacts, []);
+  const query = q.trim().toLowerCase();
+  const results = useMemo(() => {
+    if (load.state !== "ready") return [];
+    if (!query) return load.contacts;
+    return load.contacts.filter((c) => (c.name || 
+"").toLowerCase().includes(query));
+  }, [load, query]);
+  const numberLike = /^[+\d][\d\s-]{3,}$/.test(q.trim());
+  return (
+    <>
+      <div className="pn-head">
+        <button type="button" className="pn-back" onClick={onClose} aria-
+label="Back">
+          <Icon name="chevronBack" size={20} />
+        </button>
+        <div className="pn-title">New chat</div>
+      </div>
+      <div className="pn-search">
+        <input
+          type="search"
+          placeholder="Search your contacts"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          aria-label="Search your contacts"
+          autoFocus
+        />
+      </div>
+      <div className="pn-scroll scrollbar">
+        <div className="sg-label">Contacts on Sealine</div>
+        {load.state === "loading" ? (
+          <div className="empty" style={{ padding: "20px 4px" }}>
+            Loading your contacts…
+          </div>
+        ) : load.state === "error" ? (
+          <div className="empty" style={{ padding: "20px 4px" }}>
+            Couldn&apos;t load your contacts.{" "}
+            <button type="button" className="btn btn-ghost btn-sm" onClick=
+{fetchContacts}>
+              Try again
+            </button>
+          </div>
+        ) : load.contacts.length === 0 ? (
+          <div className="empty" style={{ padding: "20px 4px" }}>
+            None of the contacts synced from your phone are on Sealine yet.
+          </div>
+        ) : results.length === 0 ? (
+          <div className="not-on">
+            <b className="mono">&ldquo;{q.trim()}&rdquo;</b>
+            <p>
+              {numberLike
+                ? "This number isn't in the contacts synced from your phone. Add it 
+on your phone first."
+                : "No contact with that name."}
+            </p>
+          </div>
+        ) : (
+          results.map((c) => (
+            <button type="button" key={c.userId} className="nc-row" onClick={() => 
+onStart(c)}>
+              <Avatar seed={c.userId} name={c.name || "Sealine user"} size={36} />
+              <span className="nc-body">
+                <b>{c.name || "Sealine user"}</b>
+              </span>
+            </button>
+          ))
+        )}
+        <div className="flag-note">
+          This list mirrors the contacts already synced from your phone —{" "}
+          <b>Web doesn&apos;t request its own Contacts permission.</b>
+        </div>
+      </div>
+    </>
+  );
+}
+Step 15 — Create apps/web/app/wpt/thread.tsx
+New file. Paste exactly:
+"use client";
+// S4-B5 — The open conversation: header only for now.
+// S4-B6 replaces this file with the real conversation (messages, composer,
+// message status).
+import type { JSX } from "react";
+import type { Chat } from "../lib/chat-store";
+import { Icon } from "./icons";
+import { Avatar } from "./ui";
+export function Thread({ chat, onBack }: { chat: Chat; onBack: () => void }): 
+JSX.Element {
+  return (
+    <>
+      <header className="th-head">
+        <button type="button" className="pn-back th-back" onClick={onBack} aria-
+label="Back to chats">
+          <Icon name="chevronBack" size={20} />
+        </button>
+        <span className="ch-avatar-wrap">
+          <Avatar seed={chat.partnerUserId} name={chat.name} size={38} />
+        </span>
+        <div className="th-main">
+          <h2 className="th-name">{chat.name}</h2>
+          <div className="th-sub">End-to-end encrypted</div>
+        </div>
+      </header>
+      <div className="msgs scrollbar" role="log" aria-label={`Messages with 
+${chat.name}`}>
+        <div className="msgs-inner">
+          <div className="empty">No messages yet.</div>
+        </div>
+      </div>
+    </>
+  );
+}
+Step 16 — Create apps/web/app/wpt/chat-app.tsx
+New file. Paste exactly:
+"use client";
+// S4-B5 — Sealine Web, linked (Phase 5 prototype layout):
+//   rail (left) · chat list (middle) · open conversation (right)
+//
+// Chat list rules (PRD §6):
+//   6.1 empty state -> button to New Chat
+//   6.2 newest first; tap a row to open it
+//   6.3 unread badge clears when the chat is opened
+//   6.4 status icon of MY last message, display only
+//   6.5 search filters by contact name only, never inside messages
+//
+// Chats live only in this browser (lib/chat-store.ts). The New Chat panel
+// lists the contacts synced from the phone (new-chat-panel.tsx).
+import { useEffect, useMemo, useState, type JSX } from "react";
+import { apiPost, endSession } from "../lib/api-client";
+import { clearUnread, ensureChat, openChatStore, sortedChats, useChats, type Chat } 
+from "../lib/chat-store";
+import type { WebSession } from "../lib/web-session";
+import { Icon } from "./icons";
+import { NewChatPanel, type SyncedContact } from "./new-chat-panel";
+import { Seal } from "./seal";
+import { Thread } from "./thread";
+import { Avatar, StatusIcon, cx, initials, listTime } from "./ui";
+function ChatRow({ chat, active, onOpen }: { chat: Chat; active: boolean; onOpen: 
+() => void }): JSX.Element {
+  const last = chat.messages[chat.messages.length - 1];
+  const unread = chat.unread > 0;
+  return (
+    <button
+      type="button"
+      className={cx("ch-row", active && "ch-active", unread && "has-unread")}
+      aria-current={active ? "true" : undefined}
+      onClick={onOpen}
+      data-testid="chat-row"
+    >
+      <span className="ch-avatar-wrap">
+        <Avatar seed={chat.partnerUserId} name={chat.name} size={42} />
+      </span>
+      <span className="ch-body">
+        <span className="ch-top">
+          <span className="ch-name">{chat.name}</span>
+          <span className="ch-time">{listTime(last ? last.time : chat.updatedAt)}
+</span>
+        </span>
+        <span className="ch-preview">
+          {last && last.mine && last.status ? (
+            <>
+              <StatusIcon status={last.status} />{" "}
+            </>
+          ) : null}
+          {last ? last.text : "No messages yet"}
+        </span>
+      </span>
+      <span className="ch-end">
+        {unread ? (
+          <span className="ch-badge">
+            {chat.unread > 99 ? "99+" : chat.unread}
+            <span className="sr-only"> unread</span>
+          </span>
+        ) : null}
+      </span>
+    </button>
+  );
+}
+export function ChatApp({ session }: { session: WebSession }): JSX.Element {
+  // Load this account's chats before the first render reads them.
+  useState(() => {
+    openChatStore(session.userId);
+    return true;
+  });
+  const chatState = useChats();
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [myName, setMyName] = useState("");
+  useEffect(() => {
+    apiPost<{ name?: string }>("/profile/get")
+      .then((p) => setMyName(typeof p.name === "string" ? p.name : ""))
+      .catch(() => undefined);
+  }, []);
+  const chats = useMemo(() => sortedChats(chatState), [chatState]);
+  const q = search.trim().toLowerCase();
+  const shown = q ? chats.filter((c) => c.name.toLowerCase().includes(q)) : chats;
+  const active = activeId ? chatState.chats[activeId] ?? null : null;
+  const openChat = (partnerUserId: string) => {
+    setActiveId(partnerUserId);
+    clearUnread(partnerUserId);
+  };
+  const startChat = (c: SyncedContact) => {
+    ensureChat(c.userId, c.name || "Sealine user");
+    setPanelOpen(false);
+    openChat(c.userId);
+  };
+  const logOut = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await apiPost("/linking/logoff");
+    } catch {
+      /* offline or already logged out: this browser forgets the session anyway */
+    } finally {
+      endSession();
+    }
+  };
+  return (
+    <div className="chat-shell">
+      <nav className="rail" aria-label="Main">
+        <div className="rail-mark">
+          <Seal />
+        </div>
+        <button type="button" className="rail-link is-on" title="Chats" aria-
+label="Chats" aria-current="page">
+          <Icon name="chatbubbles" size={20} />
+        </button>
+        <button type="button" className="rail-link" title="New chat" aria-
+label="New chat" onClick={() => setPanelOpen(true)}>
+          <Icon name="compose" size={20} />
+        </button>
+        <div className="rail-spacer" />
+        <button
+          type="button"
+          className="rail-btn"
+          title="Log out"
+          aria-label="Log out of this browser"
+          onClick={() => setConfirmLogout(true)}
+        >
+          <Icon name="logOut" size={19} />
+        </button>
+        <span className="rail-account" title={myName || "You"} aria-label="You">
+          {initials(myName || "You")}
+        </span>
+      </nav>
+      <aside className="sidebar" aria-label="Chats">
+        <div className="sb-brand">
+          <Seal />
+          <div>
+            <div className="wordmark">Sealine</div>
+            <div className="wordmark-sub">web · linked device</div>
+          </div>
+        </div>
+        <div className="sb-head">
+          <div className="sb-head-text">
+            <div className="sb-list-title">Chats</div>
+          </div>
+          <div className="sb-actions">
+            <button
+              type="button"
+              className="sb-action"
+              onClick={() => setPanelOpen(true)}
+              aria-label="New chat"
+              title="New chat"
+              aria-expanded={panelOpen}
+            >
+              <Icon name="compose" size={18} />
+            </button>
+            <button
+              type="button"
+              className="sb-action"
+              onClick={() => setConfirmLogout(true)}
+              aria-label="Log out of this browser"
+              title="Log out"
+            >
+              <Icon name="logOut" size={18} />
+            </button>
+          </div>
+        </div>
+        <div className="sb-search-wrap">
+          <input
+            className="sb-search"
+            type="search"
+            placeholder="Search chats"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search chats"
+          />
+          <Icon name="search" size={16} className="sb-search-icon" />
+        </div>
+        <div className="sb-list scrollbar">
+          {chats.length === 0 ? (
+            <div className="sb-empty">
+              <Seal />
+              <b>No chats yet</b>
+              <p className="sb-empty-copy">Start a conversation with one of your 
+contacts.</p>
+              <button type="button" className="btn btn-secondary btn-sm" onClick=
+{() => setPanelOpen(true)}>
+                <Icon name="personAdd" size={16} />
+                New chat
+              </button>
+            </div>
+          ) : shown.length === 0 ? (
+            <div className="empty">No chats match &ldquo;{search.trim()}&rdquo;.
+</div>
+          ) : (
+            shown.map((c) => (
+              <ChatRow
+                key={c.partnerUserId}
+                chat={c}
+                active={c.partnerUserId === activeId}
+                onOpen={() => openChat(c.partnerUserId)}
+              />
+            ))
+          )}
+        </div>
+        <button type="button" className="fab" onClick={() => setPanelOpen(true)} 
+aria-label="Start a new chat" title="New chat">
+          <Icon name="compose" size={19} />
+        </button>
+      </aside>
+      <main className={cx("thread", !!active && "thread-active")}>
+        {active ? (
+          <Thread key={active.partnerUserId} chat={active} onBack={() => 
+setActiveId(null)} />
+        ) : (
+          <div className="th-empty">
+            <Seal />
+            <b>Select a chat</b>
+            <p className="th-empty-copy">
+              or start a new one — messages are end-to-end encrypted, so <b>Sealine 
+can&apos;t read them</b>.
+            </p>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() 
+=> setPanelOpen(true)}>
+              <Icon name="personAdd" size={16} />
+              New chat
+            </button>
+          </div>
+        )}
+      </main>
+      {panelOpen ? (
+        <div className="panel-backdrop" onClick={() => setPanelOpen(false)}>
+          <div className="panel" role="dialog" aria-label="New chat" onClick={(e) 
+=> e.stopPropagation()}>
+            <NewChatPanel onStart={startChat} onClose={() => setPanelOpen(false)} 
+/>
+          </div>
+        </div>
+      ) : null}
+      {confirmLogout ? (
+        <div className="modal-backdrop" onClick={() => setConfirmLogout(false)}>
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="logout-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="logout-title">Log out of this browser?</h3>
+            <p>Your phone stays logged in. The chats on this browser are removed.
+</p>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => 
+setConfirmLogout(false)}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-danger" onClick={logOut} 
+disabled={loggingOut}>
+                {loggingOut ? "Logging out…" : "Log out"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+Step 17 — Replace apps/web/app/wpt/web-root.tsx
+Delete everything in the file and paste exactly:
+"use client";
+// S4-B3/S4-B4 — TAD §12.2: Web has exactly two branches.
+//   valid session -> the app (S4-B5: ChatApp)
+//   no session    -> the QR link screen
+// There is no third route.
+//
+// S4-B4: one browser at a time. The session ends (and this screen goes back
+// to the QR code) when:
+//   - the backend pushes force_logout (a newer browser linked, or the phone
+//     logged in again),
+//   - the backend refuses the socket because the session was revoked while
+//     this browser was closed,
+//   - the refresh token is no longer valid,
+//   - another tab of this browser logged out.
+import { useCallback, useEffect, useState, type JSX } from "react";
+import { SESSION_KEY, loadWebSession, type WebSession } from "../lib/web-session";
+import { onSessionEnded } from "../lib/api-client";
+import { connectMainSocket, disconnectMainSocket } from "../lib/socket";
+import { LinkGate } from "./link-gate";
+import { ChatApp } from "./chat-app";
+export function WebRoot(): JSX.Element | null {
+  // undefined = still reading storage (first render on the client)
+  const [session, setSession] = useState<WebSession | null | undefined>(undefined);
+  useEffect(() => {
+    setSession(loadWebSession());
+  }, []);
+  // Any part of the app (socket, API calls) can end the session.
+  useEffect(
+    () =>
+      onSessionEnded(() => {
+        disconnectMainSocket();
+        setSession(null);
+      }),
+    [],
+  );
+  // Another tab logged out or was logged out: follow it.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === SESSION_KEY && e.newValue === null) {
+        disconnectMainSocket();
+        setSession(null);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+  // Linked: keep the live connection open.
+  const sessionId = session ? session.sessionId : null;
+  useEffect(() => {
+    if (!sessionId) return;
+    connectMainSocket();
+    return () => disconnectMainSocket();
+  }, [sessionId]);
+  const handleLinked = useCallback((s: WebSession) => setSession(s), []);
+  if (session === undefined) return null;
+  if (session) return <ChatApp session={session} />;
+  return <LinkGate onLinked={handleLinked} />;
+}
+Step 18 — Delete apps/web/app/wpt/linked-home.tsx
+git rm apps/web/app/wpt/linked-home.tsx
+Step 19 — Create apps/web/scripts/contacts-e2e.ts
+New file. Paste exactly:
+/**
+ * S4-B5 — Contact discovery end-to-end test against a RUNNING backend.
+ *
+ * Plays the phone: hashes numbers exactly like the phone must
+ * (SHA-256 of GLOBAL_SALT + E.164 number, lowercase hex), calls
+ * POST /contacts/match, then checks that the LINKED BROWSER sees the same
+ * people through POST /contacts/synced.
+ *
+ * Needs the backend's GLOBAL_SALT as well:
+ *   GLOBAL_SALT=... SMS_GATEWAY_WEBHOOK_SECRET=... pnpm --filter @wpt/web exec tsx 
+scripts/contacts-e2e.ts
+ */
+import { createHash } from "node:crypto";
+import { check, finish, linkBrowser, phoneLogin, post, randomPhone, requireSecret } 
+from "./e2e-helpers";
+const SALT = process.env.GLOBAL_SALT ?? "";
+function hashNumber(e164: string): string {
+  return createHash("sha256").update(SALT + e164).digest("hex");
+}
+async function main() {
+  requireSecret();
+  if (!SALT) {
+    console.error("Set GLOBAL_SALT first (same value as the backend).");
+    process.exit(2);
+  }
+  console.log("S4-B5 contact discovery end-to-end test\n");
+  const A = await phoneLogin(randomPhone(), "Asha Tester");
+  const B = await phoneLogin(randomPhone(), "Bala Tester");
+  const C = await phoneLogin(randomPhone(), "Chitra Tester");
+  const notOnSealine = randomPhone();
+  // ── Phone A syncs its address book ──
+  let r = await post(
+    "/contacts/match",
+    { phoneHashes: [hashNumber(B.phone), hashNumber(notOnSealine), 
+hashNumber(A.phone)] },
+    A.accessToken,
+  );
+  check("match -> 200", r.status === 200, r);
+  const ids = (r.json?.matches ?? []).map((m: { userId: string }) => m.userId);
+  check("B is found", ids.includes(B.userId), r.json);
+  check("a number not on Sealine is not returned", ids.length === 1, r.json);
+  check("the caller never matches themselves", !ids.includes(A.userId), r.json);
+  check(
+    "a match carries its hash and profile name only",
+    r.json?.matches?.[0]?.phoneHash === hashNumber(B.phone) &&
+      r.json?.matches?.[0]?.name === "Bala Tester" &&
+      Object.keys(r.json?.matches?.[0] ?? {}).sort().join(",") === 
+"name,phoneHash,userId",
+    r.json,
+  );
+  // ── Manual number entry = one-item batch; adds, never removes ──
+  r = await post("/contacts/match", { phoneHashes: [hashNumber(C.phone)] }, 
+A.accessToken);
+  check("manual entry (one hash) finds C", r.status === 200 && r.json.matches?.
+[0]?.userId === C.userId, r);
+  // ── Bad input ──
+  r = await post("/contacts/match", { phoneHashes: [B.phone] }, A.accessToken);
+  check("raw phone numbers are refused -> 400", r.status === 400, r);
+  r = await post("/contacts/match", { phoneHashes: [] }, A.accessToken);
+  check("empty list -> 400", r.status === 400, r);
+  r = await post("/contacts/match", { phoneHashes: [hashNumber(B.phone)] });
+  check("no token -> 401", r.status === 401, r);
+  // ── Web reads the same contacts ──
+  const web = await linkBrowser(A);
+  r = await post("/contacts/synced", {}, web.accessToken);
+  const synced = (r.json?.contacts ?? []) as Array<{ userId: string; name: string 
+}>;
+  check("browser: synced -> 200", r.status === 200, r);
+  check(
+    "browser sees B and C, sorted by name",
+    synced.length === 2 && synced[0]?.userId === B.userId && synced[1]?.userId === 
+C.userId,
+    synced,
+  );
+  // ── B's own list is separate ──
+  r = await post("/contacts/synced", {}, B.accessToken);
+  check("B has not synced anyone -> empty list", r.status === 200 && 
+r.json.contacts.length === 0, r);
+  finish();
+}
+main().catch((err) => {
+  console.error("\nCRASHED:", err instanceof Error ? err.message : err);
+  process.exit(1);
+});
+Step 20 — Run the repo checks
+pnpm run lint
+pnpm run typecheck
+pnpm run test
+pnpm --filter @wpt/web build
+✅ All four finish with no errors. (The mobile lint prints 9 old warnings; warnings are fine, errors are not.)
+Step 21 — Run the end-to-end tests (LOCAL database)
+Apply the new migration to your LOCAL database first, twice (it must be safe to run twice):
+psql "<your LOCAL DATABASE_URL>" -f 
+apps/backend/src/db/migrations/028_contact_matches.sql
+psql "<your LOCAL DATABASE_URL>" -f 
+apps/backend/src/db/migrations/028_contact_matches.sql
+pnpm --filter @wpt/backend exec node scripts/db-rebuild-check.mjs
+✅ No errors, and the last line is ALL MIGRATIONS OK .
+Terminal 1 (your apps/backend/.env must point at your LOCAL Postgres, never Supabase):
+pnpm --filter @wpt/backend dev
+Terminal 2 (PowerShell), the same values as in apps/backend/.env :
+$env:SMS_GATEWAY_WEBHOOK_SECRET="<same as backend .env>"
+$env:GLOBAL_SALT="<same as backend .env>"
+pnpm --filter @wpt/web exec tsx scripts/contacts-e2e.ts
+pnpm --filter @wpt/web exec tsx scripts/session-e2e.ts
+✅ 12 passed, 0 failed and 11 passed, 0 failed .
+Step 22 — Test the screens (record this)
+pnpm --filter @wpt/web dev . You need a linked browser whose phone has matched contacts. 
+Until S4-C4 is on the phone, make the match from PowerShell with the phone's access token (from the 
+phone log, or log in with a test number on your LOCAL backend):
+$h = 
+[System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().Com
+puteHash([System.Text.Encoding]::UTF8.GetBytes($env:GLOBAL_SALT + 
+"+91XXXXXXXXXX"))).Replace("-","").ToLower()
+Invoke-RestMethod -Method Post -Uri http://localhost:4000/api/v1/contacts/match -
+ContentType "application/json" -Headers @{ Authorization = "Bearer <phone access 
+token>" } -Body (@{ phoneHashes = @($h) } | ConvertTo-Json)
+( $env:GLOBAL_SALT is still set from the last step. +91XXXXXXXXXX = another registered test 
+account.) ✅ The answer lists that account.
+Then check:
+1. No chats yet → "No chats yet" + New chat button. ✅
+2. Open New chat (the round button at the bottom of the list, or the pencil in the rail). ✅ The matched 
+contacts, sorted by name. ✅ No invite button anywhere.
+3. Type +91 98 in its search. ✅ The "isn't in the contacts synced from your phone" note, with 
+nothing to tap.
+4. Tap a contact. ✅ The chat appears in the list and opens on the right with its name.
+5. Press F5. ✅ The chat is still in the list.
+6. Search the chat list by name. ✅ It filters.
+7. Log out (confirm box) → ✅ QR screen; DevTools › Local Storage has no sealine.chats.v1.…
+key left.
+Step 23 — Commit, push, PR, merge
+git add -A
+git status
+✅ git status lists only the files in the steps above. If anything else shows ( .env , videos, 
+Tasks.txt , notes), run git restore --staged <file> for it.
+git commit -m "S4-B5: chat list + New Chat from synced contacts"
+git push -u origin s4/b5-chat-list
+Open the PR into main . Your teammate reviews it against this page and approves. Merge it.
+Step 24 — Supabase: apply migration 028, repair contact_hashes
+Only after the PR is merged. Supabase › SQL Editor › New query → paste all of 
+028_contact_matches.sql → Run. Run it a second time. ✅ "Success" both times.
+Then, from the repo root, with apps/backend/.env pointing at Supabase (the same 
+DATABASE_URL and GLOBAL_SALT the deployed backend uses):
+pnpm --filter @wpt/backend exec tsx src/db/repair-contact-hashes.ts
+This is a dry run; it changes nothing. Screenshot the output.
+If it says Nothing to repair , you are done.
+If not, run it with --apply , then run the dry run again:
+pnpm --filter @wpt/backend exec tsx src/db/repair-contact-hashes.ts --apply
+pnpm --filter @wpt/backend exec tsx src/db/repair-contact-hashes.ts
+✅ The last run says Nothing to repair. The table is correct. Post all outputs 
+(screenshots) on the card. Switch apps/backend/.env back to your LOCAL database afterwards.
+DONE WHEN
+PR merged · both e2e scripts pass (screenshot) · video of the "Test the screens" step (items 1–7) on the 
+card · migration 028 applied on Supabase · repair script outputs posted on the card, the last one saying 
+"Nothing to repair".
+S4-B6 — Conversation: send and receive, 4-state 
+message status — Helping Doc
+WHY YOUR BRANCH IS NOT MERGED
+Your conversation.tsx reads messages from the relay queue ( /relay/poll ) and treats the 
+queue as the chat history. The server deletes each message once it is delivered (TAD §9.2), so a reload 
+or an ack makes the conversation empty. It also goes through the Next.js app/api/relay/*
+forwarders, which we don't use. The new design keeps the history in the browser (from S4-B5) and uses 
+the live socket. Two good things from your branch are kept: adding senderUserId to what the 
+backend sends, and the single message-crypto.ts door.
+Field
+Detail
+Task number
+S4-B6
+Task name
+Conversation: send and receive through the relay, 
+4-state message status
+Team
+Team Beta (Pravan & Jenslin)
+Track
+Web (plus 3 small backend lines)
+Sprint
+Sprint 4
+Priority
+Must have
+Due
+7 Dec 2026, 11:59 PM (passed — finish as soon as 
+possible)
+Branch
+s4/b6-conversation
+Depends on
+S4-B5 merged
+Blocks
+S4-B7
+Planka card
+S4-B6 — Conversation screen: send and receive 
+through the relay
+WHAT YOU ARE BUILDING
+Send (TAD §9.2): the message shows at once with a green clock, online or offline, and goes into an 
+outbox. The outbox sends it with
+POST /relay/send { clientMessageId, recipientUserId, ciphertext, 
+messageType: "text" } .
+Every retry uses the same clientMessageId , so the server never stores it twice.
+Status (PRD §5.5):
+Status updates arrive live ( message_status on the socket) and are re-checked on every connect 
+( /relay/status/sync ).
+Receive: messages arrive on the socket, including everything that was waiting while the browser was 
+closed (the backend sends those when the socket connects). Each one is decrypted, saved, then
+acknowledged ( /relay/ack ). If the chat is open on screen, a read receipt goes out 
+( /relay/status/read ). Otherwise the unread badge goes up.
+Message format (same on the phone, tell Team Charlie): clientMessageId = a v4 UUID. The 
+ciphertext is encryptForDevice() from @wpt/crypto/message-crypto over the plain 
+message text. The sender is identified by the new senderUserId field.
+Backend: 3 small additions so every delivered message carries senderUserId (live push, 
+/relay/poll , and the offline queue on connect).
+Also: "Reconnecting…" strip while the socket is down (TAD §9.5). Enter sends, Shift+Enter makes a new 
+line. Limit: 65,536 characters (TAD §9.1), with a counter near the limit.
+Icon
+State
+When
+Red clock
+failed
+5 tries failed while connected, or 
+the server refused it (blocked, 
+too long). Tap it to try again.
+Green clock
+sent
+Written; waiting for delivery. 
+While the connection is down it 
+stays green (TAD §9.3), and it 
+sends on reconnect.
+Grey circle
+delivered
+One of the other person's 
+devices acknowledged it.
+Blue circle
+read
+The other person opened the 
+chat.
+STEPS
+Step 1 — Start a clean branch from main
+Your branch s4/b5-web-chat-list is NOT used. Leave it alone (S4-B10 archives it). Start from main:
+git checkout main
+git pull origin main
+git checkout -b s4/b6-conversation
+pnpm install
+Step 2 — Edit apps/backend/src/routes/relay.ts
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find (1 of 3):
+          id: row.id,
+          senderDeviceId: authDeviceId,
+          ciphertext: targets[i]!.ciphertext.toString("hex"),
+          messageType: msgType,
+Replace with:
+          id: row.id,
+          senderDeviceId: authDeviceId,
+          // S4-B6: Web and the phone file the message under the sender's chat.
+          senderUserId: authUserId,
+          ciphertext: targets[i]!.ciphertext.toString("hex"),
+          messageType: msgType,
+Find (2 of 3):
+        recipientGroupId: pendingMessages.recipientGroupId,
+        senderPhone: users.phoneNumber,
+      })
+      .from(pendingMessages)
+Replace with:
+        recipientGroupId: pendingMessages.recipientGroupId,
+        senderPhone: users.phoneNumber,
+        senderUserId: devices.userId,
+      })
+      .from(pendingMessages)
+Find (3 of 3):
+        id: r.id,
+        senderDeviceId: r.senderDeviceId,
+        ciphertext: r.ciphertext ? r.ciphertext.toString("hex") : null,
+        messageType: r.messageType,
+Replace with:
+        id: r.id,
+        senderDeviceId: r.senderDeviceId,
+        senderUserId: r.senderUserId,
+        ciphertext: r.ciphertext ? r.ciphertext.toString("hex") : null,
+        messageType: r.messageType,
+Step 3 — Edit apps/backend/src/ws/offline-drain.ts
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find (1 of 2):
+          recipientGroupId: pendingMessages.recipientGroupId,
+          senderPhone: users.phoneNumber,
+        })
+        .from(pendingMessages)
+Replace with:
+          recipientGroupId: pendingMessages.recipientGroupId,
+          senderPhone: users.phoneNumber,
+          senderUserId: devices.userId,
+        })
+        .from(pendingMessages)
+Find (2 of 2):
+          id: r.id,
+          senderDeviceId: r.senderDeviceId,
+          ciphertext: r.ciphertext ? r.ciphertext.toString("hex") : null,
+          messageType: r.messageType,
+Replace with:
+          id: r.id,
+          senderDeviceId: r.senderDeviceId,
+          // S4-B6: who sent it, so the client knows which chat it belongs to.
+          senderUserId: r.senderUserId,
+          ciphertext: r.ciphertext ? r.ciphertext.toString("hex") : null,
+          messageType: r.messageType,
+Step 4 — Edit apps/web/app/lib/chat-store.ts
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find:
+  /** Only for my messages. */
+  status?: MessageStatus;
+  /** Only for their messages: needed to send the read receipt. */
+  senderDeviceId?: string;
+Replace with:
+  /** Only for my messages. */
+  status?: MessageStatus;
+  /** S4-B6 — only for my messages: written here but not accepted by the server yet 
+(the outbox). */
+  queued?: boolean;
+  /** Only for their messages: needed to send the read receipt. */
+  senderDeviceId?: string;
+Step 5 — Create apps/web/app/lib/message-crypto.ts
+New file. Paste exactly:
+// S4-B6 — The web app's ONLY door to message encryption.
+//
+// Screens and other lib files import from "./message-crypto" (this file),
+// never from "@wpt/crypto" and never from x3dh / double-ratchet / sender-key.
+// S4-B7 adds a lint rule that enforces this.
+//
+// Today the package returns the STUB (mode "stub": NOT real encryption).
+// The real Signal engine is switched on inside packages/crypto after the
+// mandatory security review; this file and every screen stay the same.
+import { CryptoDecodeError, getMessageCrypto, type MessageCrypto } from 
+"@wpt/crypto/message-crypto";
+export { CryptoDecodeError };
+export type { MessageCrypto };
+/** Encrypt one 1:1 text message. Returns hex ciphertext for POST /relay/send. */
+export async function encryptText(recipientDeviceId: string, plaintext: string): 
+Promise<string> {
+  return getMessageCrypto().encryptForDevice({ recipientDeviceId, plaintext });
+}
+/** Decrypt one 1:1 message. Throws CryptoDecodeError when it cannot be read. */
+export async function decryptText(senderDeviceId: string, ciphertextHex: string): 
+Promise<string> {
+  return getMessageCrypto().decryptFromDevice({ senderDeviceId, ciphertextHex });
+}
+/** "stub" until the security review switches on "signal". */
+export function cryptoMode(): MessageCrypto["mode"] {
+  return getMessageCrypto().mode;
+}
+Step 6 — Create apps/web/app/lib/messaging.ts
+New file. Paste exactly:
+// S4-B6 — Sending and receiving 1:1 text messages on Web.
+//
+// Send (TAD §9.2): the message is saved in this browser with a GREEN CLOCK
+// at once (online or offline), then sent from the outbox:
+//   POST /relay/send { clientMessageId, recipientUserId, ciphertext, messageType: 
+"text" }
+// The same clientMessageId is used for every retry, so the server never
+// stores a message twice.
+//
+// Status (PRD §5.5): red clock = failed, green clock = sent, grey circle =
+// delivered, blue circle = read. Updates come live on the socket
+// ("message_status") and are re-checked on every connect (/relay/status/sync).
+//
+// Failure (TAD §9.3): while the connection is DOWN the message stays green
+// and waits. Only when the connection is up and 5 attempts fail (or the
+// server refuses it, e.g. blocked) does it turn into a red clock. Tapping the
+// red clock sends it again.
+//
+// Receive: messages arrive on the socket ("message"), including everything
+// queued while this browser was closed (the backend sends those on connect).
+// Each one is decrypted, saved, then acknowledged (/relay/ack -> grey circle
+// for the sender). When the chat is open on screen, a read receipt is sent
+// (/relay/status/read -> blue circle).
+import { useSyncExternalStore } from "react";
+import { MAX_TEXT_LENGTH } from "@wpt/shared";
+import { ApiError, apiPost } from "./api-client";
+import {
+  addMessage,
+  ensureChat,
+  findMyMessage,
+  getChatState,
+  updateMessage,
+  type ChatMessage,
+  type MessageStatus,
+} from "./chat-store";
+import { CryptoDecodeError, decryptText, encryptText } from "./message-crypto";
+import { connectMainSocket, onSocketEvent } from "./socket";
+/** What the backend pushes for each message (relay.ts / offline-drain.ts). */
+type IncomingMessage = {
+  id: string;
+  senderDeviceId: string;
+  senderUserId?: string | null;
+  ciphertext: string | null;
+  messageType: string;
+  clientMessageId: string | null;
+  groupId: string | null;
+  createdAt?: string;
+};
+type StatusEvent = { clientMessageId: string; state: MessageStatus };
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const MAX_ATTEMPTS = 5;
+const RANK: Record<Exclude<MessageStatus, "failed">, number> = { sent: 1, 
+delivered: 2, read: 3 };
+const UNKNOWN_NAME = "Sealine user";
+const names = new Map<string, string>();
+const attempts = new Map<string, number>();
+let openChatId: string | null = null;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let flushing = false;
+// ── Connection state, for the "Reconnecting…" strip ──
+let connected = false;
+const connectionListeners = new Set<() => void>();
+function setConnected(value: boolean): void {
+  if (connected === value) return;
+  connected = value;
+  for (const l of [...connectionListeners]) l();
+}
+export function useConnected(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      connectionListeners.add(l);
+      return () => {
+        connectionListeners.delete(l);
+      };
+    },
+    () => connected,
+    () => false,
+  );
+}
+function nameFor(userId: string): string {
+  return names.get(userId) || getChatState().chats[userId]?.name || UNKNOWN_NAME;
+}
+async function loadNames(): Promise<void> {
+  try {
+    const r = await apiPost<{ contacts?: Array<{ userId: string; name: string }> }>
+("/contacts/synced");
+    for (const c of r.contacts ?? []) {
+      if (!c.name) continue;
+      names.set(c.userId, c.name);
+      if (getChatState().chats[c.userId]) ensureChat(c.userId, c.name);
+    }
+  } catch {
+    /* names are cosmetic; chats still work */
+  }
+}
+// ── Status ──
+function applyStatus(ev: StatusEvent): void {
+  if (!ev || typeof ev.clientMessageId !== "string") return;
+  const found = findMyMessage(ev.clientMessageId);
+  if (!found) return;
+  const { partnerUserId, message } = found;
+  const cur = message.status;
+  let next: MessageStatus | null = null;
+  if (ev.state === "failed") {
+    if (cur === "sent") next = "failed";
+  } else if (ev.state in RANK) {
+    if (!cur || cur === "failed" || RANK[ev.state] > RANK[cur]) next = ev.state;
+  }
+  if (next || message.queued) {
+    updateMessage(partnerUserId, message.id, { ...(next ? { status: next } : {}), 
+queued: false });
+  }
+}
+async function syncStatuses(): Promise<void> {
+  const ids: string[] = [];
+  for (const chat of Object.values(getChatState().chats)) {
+    for (const m of chat.messages) {
+      if (m.mine && !m.queued && (m.status === "sent" || m.status === "delivered")) 
+ids.push(m.id);
+    }
+  }
+  if (ids.length === 0) return;
+  try {
+    const r = await apiPost<{ statuses?: StatusEvent[] }>("/relay/status/sync", { 
+clientMessageIds: ids.slice(-200) });
+    for (const s of r.statuses ?? []) applyStatus(s);
+  } catch {
+    /* the next connect tries again */
+  }
+}
+// ── Outbox ──
+function scheduleFlush(ms: number): void {
+  if (flushTimer !== null) clearTimeout(flushTimer);
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    void flush();
+  }, ms);
+}
+function queuedMessages(): Array<{ partnerUserId: string; message: ChatMessage }> {
+  const out: Array<{ partnerUserId: string; message: ChatMessage }> = [];
+  for (const chat of Object.values(getChatState().chats)) {
+    for (const m of chat.messages) if (m.mine && m.queued) out.push({ 
+partnerUserId: chat.partnerUserId, message: m });
+  }
+  return out.sort((a, b) => a.message.time.localeCompare(b.message.time));
+}
+function markFailed(partnerUserId: string, messageId: string): void {
+  attempts.delete(messageId);
+  updateMessage(partnerUserId, messageId, { status: "failed", queued: false });
+  // If the server did accept it (only the answer was lost), record the failure 
+there too.
+  apiPost("/relay/status/failed", { clientMessageId: messageId, reason: 
+"RETRIES_EXHAUSTED" }).catch(() => undefined);
+}
+type Outcome = "done" | "retry" | "stop";
+async function sendOne(partnerUserId: string, m: ChatMessage): Promise<Outcome> {
+  let ciphertext: string;
+  try {
+    // STUB crypto ignores the id. With real Signal crypto this becomes one
+    // ciphertext per recipient device (the `recipients` form of /relay/send).
+    ciphertext = await encryptText(partnerUserId, m.text);
+  } catch {
+    markFailed(partnerUserId, m.id);
+    return "done";
+  }
+  try {
+    const r = await apiPost<{ status?: StatusEvent }>("/relay/send", {
+      clientMessageId: m.id,
+      recipientUserId: partnerUserId,
+      ciphertext,
+      messageType: "text",
+    });
+    attempts.delete(m.id);
+    updateMessage(partnerUserId, m.id, { queued: false });
+    if (r.status) applyStatus(r.status);
+    return "done";
+  } catch (err) {
+    if (err instanceof ApiError) {
+      if (err.status === 401) return "stop"; // session over: the app is going back 
+to the QR screen
+      if (err.status === 429 || err.status >= 500) return "retry";
+      // 400 / 403 BLOCKED / 404 no active devices / 413 too long: retrying won't 
+help.
+      markFailed(partnerUserId, m.id);
+      return "done";
+    }
+    return "retry"; // network error
+  }
+}
+async function flush(): Promise<void> {
+  if (flushing) return;
+  flushing = true;
+  try {
+    for (const { partnerUserId, message } of queuedMessages()) {
+      // Offline gap: stay green and wait for the "connect" event (TAD §9.3).
+      if (!connected) return;
+      const outcome = await sendOne(partnerUserId, message);
+      if (outcome === "stop") return;
+      if (outcome === "retry") {
+        const n = (attempts.get(message.id) ?? 0) + 1;
+        attempts.set(message.id, n);
+        if (n >= MAX_ATTEMPTS) {
+          markFailed(partnerUserId, message.id);
+          continue;
+        }
+        // Keep the order: later messages wait behind this one.
+        scheduleFlush(1000 * 2 ** n);
+        return;
+      }
+    }
+  } finally {
+    flushing = false;
+  }
+}
+export type SendResult = "ok" | "empty" | "too_long";
+/** Write a message. It shows at once with a green clock and is sent from the 
+outbox. */
+export function sendText(partnerUserId: string, raw: string): SendResult {
+  const text = raw.trim();
+  if (!text) return "empty";
+  if (text.length > MAX_TEXT_LENGTH) return "too_long";
+  addMessage(
+    partnerUserId,
+    nameFor(partnerUserId),
+    { id: crypto.randomUUID(), mine: true, text, time: new Date().toISOString(), 
+status: "sent", queued: true },
+    false,
+  );
+  scheduleFlush(0);
+  return "ok";
+}
+/** Tap on a red clock: send the same message (same id) again. */
+export function retryMessage(partnerUserId: string, messageId: string): void {
+  attempts.delete(messageId);
+  updateMessage(partnerUserId, messageId, { status: "sent", queued: true });
+  scheduleFlush(0);
+}
+// ── Receive ──
+async function receive(m: IncomingMessage): Promise<void> {
+  if (!m || typeof m.id !== "string") return;
+  if (m.groupId) return; // groups are not on Web yet (known issue); the phone 
+still gets them
+  const partner = m.senderUserId;
+  if (!partner) return; // backend without S4-B6
+  const hasClientId = typeof m.clientMessageId === "string" && 
+UUID_RE.test(m.clientMessageId);
+  let text: string;
+  if (m.messageType !== "text" || !m.ciphertext) {
+    text = "This kind of message can't be shown on Web yet. Open it on your 
+phone.";
+  } else {
+    try {
+      text = await decryptText(m.senderDeviceId, m.ciphertext);
+    } catch (err) {
+      text =
+        err instanceof CryptoDecodeError
+          ? "This message couldn't be decrypted."
+          : "This message couldn't be opened.";
+    }
+  }
+  const viewing = openChatId === partner && document.visibilityState === "visible";
+  addMessage(
+    partner,
+    nameFor(partner),
+    {
+      id: hasClientId ? (m.clientMessageId as string) : m.id,
+      mine: false,
+      text,
+      time: m.createdAt ? new Date(m.createdAt).toISOString() : new 
+Date().toISOString(),
+      senderDeviceId: m.senderDeviceId,
+      readReported: !hasClientId, // without a clientMessageId there is nothing to 
+report
+    },
+    !viewing,
+  );
+  // Saved first, acknowledged second: if the ack is lost, the backend sends it
+  // again on the next connect and addMessage ignores the duplicate.
+  try {
+    await apiPost("/relay/ack", { messageId: m.id });
+  } catch {
+    /* re-sent on next connect */
+  }
+  if (viewing) markChatRead(partner);
+}
+/** Send read receipts for everything unread in this chat. */
+export function markChatRead(partnerUserId: string): void {
+  const chat = getChatState().chats[partnerUserId];
+  if (!chat) return;
+  for (const m of chat.messages) {
+    if (m.mine || m.readReported || !m.senderDeviceId) continue;
+    updateMessage(partnerUserId, m.id, { readReported: true });
+    apiPost("/relay/status/read", { senderDeviceId: m.senderDeviceId, 
+clientMessageId: m.id }).catch((err: unknown) => {
+      // 404 = the sender's status already expired: nothing more to do.
+      if (!(err instanceof ApiError && err.status === 404)) 
+updateMessage(partnerUserId, m.id, { readReported: false });
+    });
+  }
+}
+/** The conversation on screen (null when none). Sends read receipts for it. */
+export function setOpenChat(partnerUserId: string | null): void {
+  openChatId = partnerUserId;
+  if (partnerUserId && document.visibilityState === "visible") 
+markChatRead(partnerUserId);
+}
+/** Start messaging for the linked session. Returns the stop function. */
+export function startMessaging(): () => void {
+  const socket = connectMainSocket();
+  if (!socket) return () => {};
+  const offs = [
+    onSocketEvent<IncomingMessage>("message", (m) => {
+      void receive(m);
+    }),
+    onSocketEvent<StatusEvent>("message_status", applyStatus),
+    onSocketEvent("connect", () => {
+      setConnected(true);
+      void syncStatuses();
+      scheduleFlush(0);
+    }),
+    onSocketEvent("disconnect", () => setConnected(false)),
+  ];
+  setConnected(socket.connected);
+  if (socket.connected) void syncStatuses();
+  void loadNames();
+  scheduleFlush(0);
+  const onVisible = () => {
+    if (document.visibilityState === "visible" && openChatId) 
+markChatRead(openChatId);
+  };
+  document.addEventListener("visibilitychange", onVisible);
+  return () => {
+    for (const off of offs) off();
+    document.removeEventListener("visibilitychange", onVisible);
+    if (flushTimer !== null) clearTimeout(flushTimer);
+    flushTimer = null;
+    setConnected(false);
+  };
+}
+Step 7 — Replace apps/web/app/wpt/thread.tsx
+Delete everything in the file and paste exactly:
+"use client";
+// S4-B6 — The open 1:1 conversation (Phase 5 prototype: thread).
+//
+// - Messages with day dividers; mine on the right with time + status icon.
+// - Status (PRD §5.5): red clock / green clock / grey circle / blue circle.
+//   A red clock is a button: tap it to send the message again.
+// - Composer: Enter sends, Shift+Enter makes a new line. Max 65,536
+//   characters (TAD §9.1); a counter appears near the limit.
+// - "Reconnecting…" strip while the live connection is down (TAD §9.5).
+//   Messages written meanwhile keep a green clock and go out on reconnect.
+import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { MAX_TEXT_LENGTH } from "@wpt/shared";
+import type { Chat, ChatMessage } from "../lib/chat-store";
+import { retryMessage, sendText, setOpenChat, useConnected } from 
+"../lib/messaging";
+import { Icon } from "./icons";
+import { Avatar, StatusIcon, clockTime, cx } from "./ui";
+const COUNTER_FROM = MAX_TEXT_LENGTH - 2000;
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), 
+x.getDate()).getTime();
+  const days = Math.round((startOf(new Date()) - startOf(d)) / 86_400_000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" 
+});
+}
+function Bubble({ m, partnerUserId }: { m: ChatMessage; partnerUserId: string }): 
+JSX.Element {
+  const status = m.mine ? m.status ?? "sent" : null;
+  return (
+    <div className={cx("b-msg", m.mine && "mine", status === "failed" && "failed")} 
+data-testid="message">
+      <div className="b-msg-row">
+        <div className="bubble">{m.text}</div>
+        <div className="b-meta">
+          <span className="b-time">{clockTime(m.time)}</span>
+          {status === "failed" ? (
+            <button
+              type="button"
+              className="status"
+              data-state="failed"
+              onClick={() => retryMessage(partnerUserId, m.id)}
+              title="Not sent — tap to try again"
+              aria-label="Not sent. Tap to try again"
+            >
+              <StatusIcon status="failed" />
+            </button>
+          ) : status ? (
+            <span className="status" data-state={status}>
+              <StatusIcon status={status} />
+            </span>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+export function Thread({ chat, onBack }: { chat: Chat; onBack: () => void }): 
+JSX.Element {
+  const connected = useConnected();
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const msgsRef = useRef<HTMLDivElement | null>(null);
+  // This chat is on screen: read receipts go out for it.
+  useEffect(() => {
+    setOpenChat(chat.partnerUserId);
+    return () => setOpenChat(null);
+  }, [chat.partnerUserId]);
+  // Keep the newest message in view.
+  const count = chat.messages.length;
+  useEffect(() => {
+    const el = msgsRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [count]);
+  const over = draft.length > MAX_TEXT_LENGTH;
+  const send = () => {
+    const result = sendText(chat.partnerUserId, draft);
+    if (result === "too_long") {
+      setError(`Messages can be up to ${MAX_TEXT_LENGTH.toLocaleString()} 
+characters.`);
+      return;
+    }
+    setError(null);
+    if (result === "ok") setDraft("");
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      send();
+    }
+  };
+  const rows: JSX.Element[] = [];
+  let lastDay = "";
+  for (const m of chat.messages) {
+    const day = dayLabel(m.time);
+    if (day !== lastDay) {
+      rows.push(
+        <div className="day-divider" key={`d-${m.id}`}>
+          <span>{day}</span>
+        </div>,
+      );
+      lastDay = day;
+    }
+    rows.push(<Bubble key={m.id} m={m} partnerUserId={chat.partnerUserId} />);
+  }
+  return (
+    <>
+      <header className="th-head">
+        <button type="button" className="pn-back th-back" onClick={onBack} aria-
+label="Back to chats">
+          <Icon name="chevronBack" size={20} />
+        </button>
+        <span className="ch-avatar-wrap">
+          <Avatar seed={chat.partnerUserId} name={chat.name} size={38} />
+        </span>
+        <div className="th-main">
+          <h2 className="th-name">{chat.name}</h2>
+          <div className="th-sub">
+            <Icon name="lock" size={12} /> End-to-end encrypted
+          </div>
+        </div>
+      </header>
+      {!connected ? (
+        <div className="recon" role="status">
+          <span className="pulse" />
+          Reconnecting… messages you write will send when the connection is back.
+        </div>
+      ) : null}
+      <div className="msgs scrollbar" ref={msgsRef} role="log" aria-label=
+{`Messages with ${chat.name}`} aria-live="polite">
+        <div className="msgs-inner">
+          {chat.messages.length === 0 ? <div className="empty">No messages yet. Say 
+hello!</div> : rows}
+        </div>
+      </div>
+      <div className="cm">
+        <div className="cm-inner">
+          <textarea
+            className="cm-input"
+            rows={1}
+            placeholder="Type a message"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onKeyDown}
+            aria-label={`Message ${chat.name}`}
+          />
+          <button
+            type="button"
+            className="cm-send"
+            onClick={send}
+            disabled={!draft.trim() || over}
+            aria-label="Send"
+            title="Send"
+          >
+            <Icon name="send" size={18} />
+          </button>
+        </div>
+      </div>
+      {error ? (
+        <div className="cm-err" role="alert">
+          {error}
+        </div>
+      ) : null}
+      {draft.length >= COUNTER_FROM ? (
+        <div className="cm-foot">
+          <span className={cx("cm-count", over && "is-over")}>
+            {draft.length.toLocaleString()} / {MAX_TEXT_LENGTH.toLocaleString()}
+          </span>
+        </div>
+      ) : null}
+    </>
+  );
+}
+Step 8 — Edit apps/web/app/wpt/chat-app.tsx
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find (1 of 3):
+// Chats live only in this browser (lib/chat-store.ts). The New Chat panel
+// lists the contacts synced from the phone (new-chat-panel.tsx).
+import { useEffect, useMemo, useState, type JSX } from "react";
+import { apiPost, endSession } from "../lib/api-client";
+import { clearUnread, ensureChat, openChatStore, sortedChats, useChats, type Chat } 
+from "../lib/chat-store";
+import type { WebSession } from "../lib/web-session";
+import { Icon } from "./icons";
+Replace with:
+// Chats live only in this browser (lib/chat-store.ts). The New Chat panel
+// lists the contacts synced from the phone (new-chat-panel.tsx).
+// S4-B6: lib/messaging.ts sends and receives; thread.tsx is the conversation.
+import { useEffect, useMemo, useState, type JSX } from "react";
+import { apiPost, endSession } from "../lib/api-client";
+import { clearUnread, ensureChat, openChatStore, sortedChats, useChats, type Chat } 
+from "../lib/chat-store";
+import { startMessaging } from "../lib/messaging";
+import type { WebSession } from "../lib/web-session";
+import { Icon } from "./icons";
+Find (2 of 3):
+        <span className="ch-preview">
+          {last && last.mine && last.status ? (
+            <>
+              <StatusIcon status={last.status} />{" "}
+            </>
+          ) : null}
+          {last ? last.text : "No messages yet"}
+Replace with:
+        <span className="ch-preview">
+          {last && last.mine && last.status ? (
+            <span style={{ display: "inline-flex", verticalAlign: "-2px", 
+marginRight: 5 }}>
+              <StatusIcon status={last.status} />
+            </span>
+          ) : null}
+          {last ? last.text : "No messages yet"}
+Find (3 of 3):
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [myName, setMyName] = useState("");
+  useEffect(() => {
+Replace with:
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [myName, setMyName] = useState("");
+  // S4-B6: receive messages, send the outbox, track message status.
+  useEffect(() => startMessaging(), []);
+  useEffect(() => {
+Step 9 — Create apps/web/scripts/messaging-e2e.ts
+New file. Paste exactly:
+/**
+ * S4-B6 — 1:1 messaging end-to-end test against a RUNNING backend.
+ *
+ * Plays Asha's BROWSER and Bala's PHONE with the same calls the web app
+ * makes (lib/messaging.ts) and the same stub encryption (@wpt/crypto).
+ *   1. live: browser sends -> phone gets "message" with senderUserId
+ *   2. phone acks -> browser gets message_status "delivered" (grey circle)
+ *   3. phone reads -> browser gets "read" (blue circle)
+ *   4. the same clientMessageId sent again is not stored twice
+ *   5. phone -> browser while the browser is CLOSED: delivered on its next
+ *      connect, with senderUserId (offline queue, TAD §9.2)
+ *   6. /relay/status/sync returns the current status (used on every connect)
+ *   7. a message over 65,536 characters is refused (413)
+ *
+ * Run from the repo root:
+ *   pnpm --filter @wpt/web exec tsx scripts/messaging-e2e.ts
+ */
+import { randomUUID } from "node:crypto";
+import { getMessageCrypto } from "@wpt/crypto/message-crypto";
+import { MAX_TEXT_LENGTH } from "@wpt/shared";
+import {
+  check,
+  finish,
+  linkBrowser,
+  mainSocket,
+  phoneLogin,
+  post,
+  randomPhone,
+  requireSecret,
+  sleep,
+  waitFor,
+  type Json,
+} from "./e2e-helpers";
+async function main() {
+  requireSecret();
+  console.log("S4-B6 messaging end-to-end test\n");
+  const crypto = getMessageCrypto();
+  const asha = await phoneLogin(randomPhone(), "Asha Tester");
+  const bala = await phoneLogin(randomPhone(), "Bala Tester");
+  const web = await linkBrowser(asha);
+  const webSock = await mainSocket(web);
+  const balaSock = await mainSocket({ accessToken: bala.accessToken, userId: 
+bala.userId, deviceId: bala.deviceId });
+  // ── 1. live send ──
+  const id1 = randomUUID();
+  const incoming = waitFor<Json>(balaSock, "message");
+  let r = await post(
+    "/relay/send",
+    {
+      clientMessageId: id1,
+      recipientUserId: bala.userId,
+      ciphertext: await crypto.encryptForDevice({ recipientDeviceId: bala.userId, 
+plaintext: "வணக்கம் Bala 👋" }),
+      messageType: "text",
+    },
+    web.accessToken,
+  );
+  check("browser sends -> 200", r.status === 200 && r.json.success === true, r);
+  check("server status starts at sent (green clock)", r.json?.status?.state === 
+"sent", r.json?.status);
+  const m1 = await incoming;
+  check("phone receives it live with senderUserId", m1.senderUserId === asha.userId 
+&& m1.clientMessageId === id1, m1);
+  const text = await crypto.decryptFromDevice({ senderDeviceId: m1.senderDeviceId, 
+ciphertextHex: m1.ciphertext });
+  check("text survives the round trip (Tamil + emoji)", text === "வணக்கம் Bala 
+👋", text);
+  // ── 2. delivered ──
+  const delivered = waitFor<Json>(webSock, "message_status");
+  r = await post("/relay/ack", { messageId: m1.id }, bala.accessToken);
+  check("phone acks -> 200", r.status === 200, r);
+  const s2 = await delivered;
+  check("browser gets status delivered (grey circle)", s2.clientMessageId === id1 
+&& s2.state === "delivered", s2);
+  // ── 3. read ──
+  const read = waitFor<Json>(webSock, "message_status");
+  r = await post("/relay/status/read", { senderDeviceId: m1.senderDeviceId, 
+clientMessageId: id1 }, bala.accessToken);
+  check("phone reports read -> 200", r.status === 200, r);
+  const s3 = await read;
+  check("browser gets status read (blue circle)", s3.clientMessageId === id1 && 
+s3.state === "read", s3);
+  // ── 4. retry with the same id ──
+  r = await post(
+    "/relay/send",
+    {
+      clientMessageId: id1,
+      recipientUserId: bala.userId,
+      ciphertext: await crypto.encryptForDevice({ recipientDeviceId: bala.userId, 
+plaintext: "x" }),
+      messageType: "text",
+    },
+    web.accessToken,
+  );
+  check("same clientMessageId again -> duplicate, nothing new stored", r.status === 
+200 && r.json.duplicate === true, r);
+  // ── 5. browser closed, phone sends ──
+  webSock.disconnect();
+  await sleep(300);
+  const id5 = randomUUID();
+  r = await post(
+    "/relay/send",
+    {
+      clientMessageId: id5,
+      recipientUserId: asha.userId,
+      ciphertext: await crypto.encryptForDevice({ recipientDeviceId: asha.userId, 
+plaintext: "Seen my message?" }),
+      messageType: "text",
+    },
+    bala.accessToken,
+  );
+  check("phone sends while the browser is closed -> 200", r.status === 200, r);
+  const back = await mainSocket(web);
+  const queued = await waitFor<Json>(back, "message").catch((e: Error) => ({ error: 
+e.message }));
+  check(
+    "browser gets it on reconnect, with senderUserId",
+    queued.clientMessageId === id5 && queued.senderUserId === bala.userId,
+    queued,
+  );
+  r = await post("/relay/ack", { messageId: queued.id }, web.accessToken);
+  check("browser acks -> 200", r.status === 200, r);
+  // ── 6. status sync ──
+  r = await post("/relay/status/sync", { clientMessageIds: [id1] }, 
+web.accessToken);
+  check(
+    "status sync on connect returns read",
+    r.status === 200 && r.json.statuses?.[0]?.clientMessageId === id1 && 
+r.json.statuses[0].state === "read",
+    r,
+  );
+  // ── 7. too long ──
+  r = await post(
+    "/relay/send",
+    {
+      clientMessageId: randomUUID(),
+      recipientUserId: bala.userId,
+      ciphertext: await crypto.encryptForDevice({ recipientDeviceId: bala.userId, 
+plaintext: "a".repeat(MAX_TEXT_LENGTH * 5) }),
+      messageType: "text",
+    },
+    web.accessToken,
+  );
+  check("a message far over the limit -> 413", r.status === 413, r.status);
+  back.disconnect();
+  balaSock.disconnect();
+  finish();
+}
+main().catch((err) => {
+  console.error("\nCRASHED:", err instanceof Error ? err.message : err);
+  process.exit(1);
+});
+Step 10 — Run the repo checks
+pnpm run lint
+pnpm run typecheck
+pnpm run test
+pnpm --filter @wpt/web build
+✅ All four finish with no errors. (The mobile lint prints 9 old warnings; warnings are fine, errors are not.)
+Step 11 — Run the end-to-end tests (LOCAL database)
+Restart the backend (it has new code). Terminal 1 (your apps/backend/.env must point at your 
+LOCAL Postgres, never Supabase):
+pnpm --filter @wpt/backend dev
+Terminal 2 (PowerShell), the same values as in apps/backend/.env :
+$env:SMS_GATEWAY_WEBHOOK_SECRET="<same as backend .env>"
+$env:GLOBAL_SALT="<same as backend .env>"
+pnpm --filter @wpt/web exec tsx scripts/messaging-e2e.ts
+pnpm --filter @wpt/web exec tsx scripts/contacts-e2e.ts
+✅ 14 passed, 0 failed and 12 passed, 0 failed .
+Step 12 — Test with two browsers (record this)
+Two test accounts that have each other as synced contacts (the PowerShell match from S4-B5, done for 
+both). Browser A = Chrome linked to account 1. Browser B = Edge linked to account 2.
+1. A sends "Hello" to B. ✅ Green clock, then a grey circle within 2 seconds. ✅ B's list shows the chat 
+with unread badge 1.
+2. B opens the chat. ✅ A's circle turns blue. ✅ B's badge is gone.
+3. B replies with Tamil text and an emoji. ✅ A shows it correctly. ✅ B's message turns blue (A has 
+the chat open).
+4. Close Edge completely. A sends "Are you there?" ✅ It stays green. Open Edge again. ✅ B receives 
+it, and A turns grey. B opens the chat → A turns blue.
+5. Stop the backend (Ctrl+C in terminal 1). ✅ A shows the orange "Reconnecting…" strip. Send "offline 
+test". ✅ It stays green (not red). Start the backend again. ✅ The strip goes, and the message goes 
+grey or blue.
+6. Block account 1 from account 2 (phone app, or POST /blocks/block with B's phone token). A 
+sends a message. ✅ Red clock. Tap it. ✅ It tries again and turns red again.
+7. Press F5 on A. ✅ Every message and status is still there.
+8. Paste more than 65,536 characters. ✅ The counter turns red and Send is disabled.
+Step 13 — Commit, push, PR, merge
+git add -A
+git status
+✅ git status lists only the files in the steps above. If anything else shows ( .env , videos, 
+Tasks.txt , notes), run git restore --staged <file> for it.
+git commit -m "S4-B6: 1:1 conversation, outbox, 4-state status"
+git push -u origin s4/b6-conversation
+Open the PR into main . Your teammate reviews it against this page and approves. Merge it.
+DONE WHEN
+PR merged · both e2e scripts pass (screenshot) · video of the "Test with two browsers" step (items 1–8) 
+on the card · Team Charlie told (comment on S4-C5) about the message format in "WHAT YOU ARE 
+BUILDING".
+Field
+Detail
+Task number
+S4-B7
+Task name
+Web calls the crypto interface only (stub adapter), 
+never crypto code directly
+Team
+Team Beta (Pravan & Jenslin)
+Track
+Web
+S4-B7 — Web calls the crypto interface only — Helping 
+Doc
+WHAT YOU ARE BUILDING
+S4-B6 made app/lib/message-crypto.ts the only file in the web app that imports 
+@wpt/crypto . This card makes that a rule the computer checks, so nobody can break it by accident 
+after we take over:
+1. Lint rule ( apps/web/.eslintrc.cjs ): any file in apps/web/app other than message-
+crypto.ts that imports @wpt/crypto , packages/crypto/... , x3dh, double-ratchet, 
+sender-key or @noble/* fails pnpm run lint , and CI blocks the PR.
+2. Check script ( scripts/crypto-check.ts ): round trips (English, Tamil + emoji, new lines, a full 
+65,536-character message), and a damaged message must throw CryptoDecodeError , never 
+show garbage.
+3. Honest label: while the package is the STUB, the conversation header says "Test mode: not 
+encrypted yet" instead of "End-to-end encrypted". When the security review switches on Signal, it 
+changes by itself.
+WHY
+Real encryption is switched on later, inside packages/crypto , after the mandatory security review. If 
+screens call crypto code directly, that switch means hunting through the app. With one door it changes 
+nothing in the web app.
+Your branch had a dev-only console self-check in web-root.tsx . That is replaced by the script, which 
+can run anywhere.
+Sprint
+Sprint 4
+Priority
+Must have
+Due
+7 Dec 2026, 11:59 PM (passed — finish as soon as 
+possible)
+Branch
+s4/b7-crypto-boundary
+Depends on
+S4-B6 merged (it created app/lib/message-
+crypto.ts )
+Planka card
+S4-B7 — Web calls the crypto interface only
+STEPS
+Step 1 — Start a clean branch from main
+Your branch s4/b5-web-chat-list is NOT used. Leave it alone (S4-B10 archives it). Start from main:
+git checkout main
+git pull origin main
+git checkout -b s4/b7-crypto-boundary
+pnpm install
+Step 2 — Create apps/web/.eslintrc.cjs
+New file. Paste exactly:
+// S4-B7 — Web lint rules on top of the repo root .eslintrc.cjs.
+//
+// The crypto boundary: only app/lib/message-crypto.ts may import the crypto
+// package. Every screen and every other lib file goes through that one file,
+// so switching from the stub to the real Signal engine (after the security
+// review) changes nothing in the web app. CI runs this lint on every PR.
+module.exports = {
+  overrides: [
+    {
+      files: ["app/**/*.ts", "app/**/*.tsx"],
+      excludedFiles: ["app/lib/message-crypto.ts"],
+      rules: {
+        "no-restricted-imports": [
+          "error",
+          {
+            patterns: [
+              {
+                group: ["@wpt/crypto", "@wpt/crypto/*", "**/packages/crypto/**"],
+                message: "Use app/lib/message-crypto.ts. Only that file may import 
+@wpt/crypto (S4-B7).",
+              },
+              {
+                group: ["**/x3dh*", "**/double-ratchet*", "**/sender-key*", 
+"**/primitives*", "@noble/*"],
+                message: "No crypto code in the web app. Use app/lib/message-
+crypto.ts (S4-B7).",
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ],
+};
+Step 3 — Create apps/web/scripts/crypto-check.ts
+New file. Paste exactly:
+/**
+ * S4-B7 — Checks the web app's crypto door (app/lib/message-crypto.ts).
+ * No backend needed.
+ *
+ * Run from the repo root:
+ *   pnpm --filter @wpt/web exec tsx scripts/crypto-check.ts
+ */
+import { MAX_TEXT_LENGTH } from "@wpt/shared";
+import { CryptoDecodeError, cryptoMode, decryptText, encryptText } from 
+"../app/lib/message-crypto";
+let passed = 0;
+let failed = 0;
+function check(name: string, ok: boolean, detail?: unknown): void {
+  if (ok) {
+    passed++;
+    console.log(`  PASS  ${name}`);
+  } else {
+    failed++;
+    console.log(`  FAIL  ${name}${detail !== undefined ? `\n        -> 
+${JSON.stringify(detail)}` : ""}`);
+  }
+}
+async function roundTrip(text: string): Promise<boolean> {
+  const hex = await encryptText("11111111-1111-4111-8111-111111111111", text);
+  const back = await decryptText("22222222-2222-4222-8222-222222222222", hex);
+  return /^[0-9a-f]+$/.test(hex) && hex.length % 2 === 0 && back === text;
+}
+async function main() {
+  console.log("S4-B7 web crypto interface check\n");
+  const mode = cryptoMode();
+  check(`mode is "stub" or "signal" (now: ${mode})`, mode === "stub" || mode === 
+"signal", mode);
+  check("English round trip", await roundTrip("Hello Bala"));
+  check("Tamil + emoji round trip", await roundTrip("வணக்கம் 👋🏽 சீலைன்"));
+  check("new lines and spaces kept", await roundTrip("line 1\n  line 2\n\n"));
+  check(`a full ${MAX_TEXT_LENGTH.toLocaleString()}-character message`, await 
+roundTrip("அ".repeat(MAX_TEXT_LENGTH)));
+  const hex = await encryptText("11111111-1111-4111-8111-111111111111", "tamper 
+test");
+  let threw: unknown = null;
+  try {
+    await decryptText("22222222-2222-4222-8222-222222222222", "00" + hex.slice(2));
+  } catch (err) {
+    threw = err;
+  }
+  check("a damaged message throws CryptoDecodeError (never shows garbage)", threw 
+instanceof CryptoDecodeError, String(threw));
+  threw = null;
+  try {
+    await decryptText("22222222-2222-4222-8222-222222222222", "zz");
+  } catch (err) {
+    threw = err;
+  }
+  check("non-hex input throws CryptoDecodeError", threw instanceof 
+CryptoDecodeError, String(threw));
+  if (mode === "stub") {
+    console.log("\n  NOTE  mode is STUB: messages are NOT really encrypted yet. 
+Expected until the security review.");
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed === 0 ? 0 : 1);
+}
+void main();
+Step 4 — Edit apps/web/app/wpt/thread.tsx
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find (1 of 2):
+import type { Chat, ChatMessage } from "../lib/chat-store";
+import { retryMessage, sendText, setOpenChat, useConnected } from 
+"../lib/messaging";
+import { Icon } from "./icons";
+import { Avatar, StatusIcon, clockTime, cx } from "./ui";
+Replace with:
+import type { Chat, ChatMessage } from "../lib/chat-store";
+import { retryMessage, sendText, setOpenChat, useConnected } from 
+"../lib/messaging";
+import { cryptoMode } from "../lib/message-crypto";
+import { Icon } from "./icons";
+import { Avatar, StatusIcon, clockTime, cx } from "./ui";
+Find (2 of 2):
+          <h2 className="th-name">{chat.name}</h2>
+          <div className="th-sub">
+            <Icon name="lock" size={12} /> End-to-end encrypted
+          </div>
+        </div>
+Replace with:
+          <h2 className="th-name">{chat.name}</h2>
+          <div className="th-sub">
+            {/* S4-B7: honest label while the crypto package is still the stub. */}
+            {cryptoMode() === "stub" ? (
+              <>
+                <Icon name="warning" size={12} /> Test mode: not encrypted yet
+              </>
+            ) : (
+              <>
+                <Icon name="lock" size={12} /> End-to-end encrypted
+              </>
+            )}
+          </div>
+        </div>
+Step 5 — Run the repo checks
+pnpm run lint
+pnpm run typecheck
+pnpm run test
+pnpm --filter @wpt/web build
+✅ All four finish with no errors. (The mobile lint prints 9 old warnings; warnings are fine, errors are not.)
+Step 6 — Run the crypto check
+pnpm --filter @wpt/web exec tsx scripts/crypto-check.ts
+✅ 7 passed, 0 failed , followed by the note mode is STUB: messages are NOT really 
+encrypted yet .
+Step 7 — Prove the lint rule works (then undo it)
+Create a throw-away file apps/web/app/wpt/zz-probe.ts :
+import { getMessageCrypto } from "@wpt/crypto/message-crypto";
+export const probe = getMessageCrypto;
+pnpm --filter @wpt/web lint
+✅ It FAILS with Only that file may import @wpt/crypto (S4-B7) . Screenshot it. Then 
+delete the file:
+Remove-Item apps/web/app/wpt/zz-probe.ts
+pnpm --filter @wpt/web lint
+✅ Passes again. Never commit zz-probe.ts .
+Step 8 — Check the label
+Open a conversation in the browser. ✅ The header says "Test mode: not encrypted yet" with a warning 
+icon.
+Step 9 — Commit, push, PR, merge
+git add -A
+git status
+✅ git status lists only the files in the steps above. If anything else shows ( .env , videos, 
+Tasks.txt , notes), run git restore --staged <file> for it.
+git commit -m "S4-B7: crypto boundary lint rule, check script, honest stub label"
+git push -u origin s4/b7-crypto-boundary
+Open the PR into main . Your teammate reviews it against this page and approves. Merge it.
+DONE WHEN
+PR merged · crypto-check 7 passed (screenshot) · screenshot of the lint failure from the "Prove the 
+lint rule works" step · screenshot of the header label.
+Field
+Detail
+Task number
+S4-B8
+S4-B8 — Admin Dashboard: login + read-only reports list 
+— Helping Doc
+MANDATORY EXTRA REVIEW
+Dashboard login and moderation are on the project's mandatory-review list. This card makes the login 
+reachable for the first time, so the PR needs your teammate's approval and the automatic check, and it is 
+listed for the security review after handover.
+WHAT WAS KEPT FROM YOUR BRANCH, AND WHAT CHANGED
+Kept: mounting the admin router at /api/v1/admin , and a GET /admin/reports list that needs 
+an admin token.
+Changed:
+GET /admin/reports/:id (report detail with decrypted evidence) is removed. This card is a 
+read-only list. Evidence views go through the security review first.
+The list returns no evidence, no message text and no phone numbers (reports are keyed by phone 
+hash).
+An admin who is deleted is locked out at once (each call checks the admin still exists), not after 8 
+hours.
+Task name
+Admin Dashboard hidden route: login + read-only 
+reports list
+Team
+Team Beta (Pravan & Jenslin)
+Track
+Web (plus backend admin route)
+Sprint
+Sprint 4
+Priority
+Could have
+Due
+7 Dec 2026, 11:59 PM (passed — finish as soon as 
+possible)
+Branch
+s4/b8-admin-reports
+Depends on
+S4-B7 merged
+Planka card
+S4-B8 — Admin Dashboard hidden route: login + 
+read-only reports list
+Login takes the same time for an unknown email and a wrong password, so nobody can probe 
+which emails are admins.
+The pages move to /console (one page, no Next.js api/ forwarders). The admin token lives in 
+sessionStorage (closing the tab signs out) and never touches the user session.
+New script create-dashboard-admin.ts makes or resets an admin account (bcrypt, cost 12). 
+Until now there was no way to create one.
+WHAT YOU ARE BUILDING
+http://localhost:3000/console : not linked from anywhere, and noindex . Email + 
+password → the reports list: Filed, Reason, Reported ( User #<first 10 of hash> or Group 
+… ), Status, Evidence kept until. Filters: All / Pending / Reviewed / Actioned / Dismissed (Pending 
+first). "Load more" after 50. Sign out.
+Error texts: "Wrong email or password." · "Too many attempts. Try again in 15 minutes." (the login 
+limit: 10 per IP and 5 per email in 15 minutes).
+Not in this card: Warn / Restrict / Ban / Dismiss buttons, report detail, password reset email.
+STEPS
+Step 1 — Start a clean branch from main
+Your branch s4/b5-web-chat-list is NOT used. Leave it alone (S4-B10 archives it). Start from main:
+git checkout main
+git pull origin main
+git checkout -b s4/b8-admin-reports
+pnpm install
+Step 2 — Edit apps/backend/src/routes/admin.ts
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find (1 of 4):
+ * (see issueAdminToken) so end-user tokens are never confused with
+ * admin tokens.
+ */
+import { Router, type Request, type Response } from "express";
+import { eq } from "drizzle-orm";
+import bcrypt from "bcryptjs";
+import { getDb } from "../db/index.js";
+import { dashboardAdmins } from "../db/dashboard-admins-schema.js";
+import { issueAdminToken, verifyAdminToken } from "../auth/jwt.js";
+import { rateLimit } from "../middleware/rate-limit.js";
+const router: Router = Router();
+// ──────────────────────────────────────────────────
+Replace with:
+ * (see issueAdminToken) so end-user tokens are never confused with
+ * admin tokens.
+ *
+ * S4-B8 — mounted at /api/v1/admin, and:
+ * GET /admin/reports — read-only reports list for the Admin Dashboard
+ *                      (hidden route /console in the web app).
+ * MANDATORY EXTRA REVIEW (project rule): dashboard auth and moderation.
+ */
+import { Router, type Request, type Response } from "express";
+import { desc, eq } from "drizzle-orm";
+import bcrypt from "bcryptjs";
+import { getDb } from "../db/index.js";
+import { dashboardAdmins } from "../db/dashboard-admins-schema.js";
+import { reports } from "../db/reports-schema.js";
+import { issueAdminToken, verifyAdminToken } from "../auth/jwt.js";
+import { rateLimit } from "../middleware/rate-limit.js";
+const router: Router = Router();
+// S4-B8: compared against when the email is unknown, so "no such admin" and
+// "wrong password" take the same time (no email probing by timing).
+const DUMMY_HASH = bcrypt.hashSync("sealine-no-such-admin", 10);
+// ──────────────────────────────────────────────────
+Find (2 of 4):
+// 500 -> { error: "Internal server error" }
+//
+// This router is intentionally NOT mounted (see app.ts). The rate limit below
+// exists so that mounting it is not the moment unlimited online password
+// guessing against dashboard_admins becomes reachable: the limiter is attached
+// to the handler, not to the mount point, so it protects the route wherever it
+// is eventually wired up.
+//
+// Two limits, because either alone is insufficient — an IP cap alone does not
+Replace with:
+// 500 -> { error: "Internal server error" }
+//
+// Mounted at /api/v1/admin since S4-B8 (see app.ts). The rate limit below
+// is attached to the handler, not to the mount point, so unlimited online
+// password guessing against dashboard_admins is never reachable.
+//
+// Two limits, because either alone is insufficient — an IP cap alone does not
+Find (3 of 4):
+    if (!admin) {
+      res.status(401).json({ error: "INVALID_CREDENTIALS" });
+      return;
+Replace with:
+    if (!admin) {
+      await bcrypt.compare(password, DUMMY_HASH);
+      res.status(401).json({ error: "INVALID_CREDENTIALS" });
+      return;
+Find (4 of 4):
+});
+export default router;
+Replace with:
+});
+// ──────────────────────────────────────────────────
+// S4-B8 — everything below needs a dashboard admin token whose admin
+// still exists (a deleted admin's token stops working at once, not after 8h).
+// ──────────────────────────────────────────────────
+async function requireDashboardAdmin(req: Request, res: Response, next: () => 
+void): Promise<void> {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith("Bearer ")) {
+    res.status(401).json({ error: "MISSING_ADMIN_TOKEN" });
+    return;
+  }
+  let adminId: string;
+  try {
+    ({ adminId } = await verifyAdminToken(header.slice(7)));
+  } catch {
+    res.status(401).json({ error: "INVALID_ADMIN_TOKEN" });
+    return;
+  }
+  try {
+    const [admin] = await getDb()
+      .select({ id: dashboardAdmins.id })
+      .from(dashboardAdmins)
+      .where(eq(dashboardAdmins.id, adminId))
+      .limit(1);
+    if (!admin) {
+      res.status(401).json({ error: "INVALID_ADMIN_TOKEN" });
+      return;
+    }
+    next();
+  } catch {
+    res.status(500).json({ error: "Internal server error" });
+  }
+}
+export const REPORT_STATUSES = ["pending", "reviewed", "actioned", "dismissed"] as 
+const;
+type ReportStatus = (typeof REPORT_STATUSES)[number];
+/** ?status=&limit=&offset= -> safe values (limit 1..100, default 50). */
+export function parseReportsQuery(q: Record<string, unknown>): { status: 
+ReportStatus | null; limit: number; offset: number } {
+  const status = typeof q.status === "string" && (REPORT_STATUSES as readonly 
+string[]).includes(q.status)
+    ? (q.status as ReportStatus)
+    : null;
+  const limitN = Number.parseInt(String(q.limit ?? ""), 10);
+  const offsetN = Number.parseInt(String(q.offset ?? ""), 10);
+  return {
+    status,
+    limit: Number.isFinite(limitN) ? Math.min(Math.max(limitN, 1), 100) : 50,
+    offset: Number.isFinite(offsetN) ? Math.max(offsetN, 0) : 0,
+  };
+}
+// ──────────────────────────────────────────────────
+// GET /admin/reports?status=pending&limit=50&offset=0
+// Auth: Bearer admin token
+// 200 -> { reports: [...], hasMore: boolean }
+// Read-only list. No evidence, no message content, no phone numbers
+// (reports are keyed by phone hash). Newest first.
+// ──────────────────────────────────────────────────
+router.get("/reports", requireDashboardAdmin, async (req: Request, res: Response) 
+=> {
+  try {
+    const { status, limit, offset } = parseReportsQuery(req.query as Record<string, 
+unknown>);
+    const rows = await getDb()
+      .select({
+        id: reports.id,
+        reportedPhoneHash: reports.reportedPhoneHash,
+        reportedGroupId: reports.reportedGroupId,
+        reasonCategory: reports.reasonCategory,
+        status: reports.status,
+        createdAt: reports.createdAt,
+        evidenceExpiresAt: reports.evidenceExpiresAt,
+        reviewedAt: reports.reviewedAt,
+        actionedAt: reports.actionedAt,
+      })
+      .from(reports)
+      .where(status ? eq(reports.status, status) : undefined)
+      .orderBy(desc(reports.createdAt))
+      .limit(limit + 1)
+      .offset(offset);
+    res.json({ reports: rows.slice(0, limit), hasMore: rows.length > limit });
+  } catch {
+    console.error("GET /admin/reports error");
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+export default router;
+Step 3 — Edit apps/backend/src/app.ts
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find (1 of 2):
+import linkingRoutes from "./routes/linking.js";
+import contactsRoutes from "./routes/contacts.js";
+import { smsGatewayWebhook } from "./routes/sms-gateway-webhook.js";
+import { drainQueuedMessages } from "./ws/offline-drain.js";
+Replace with:
+import linkingRoutes from "./routes/linking.js";
+import contactsRoutes from "./routes/contacts.js";
+import adminRoutes from "./routes/admin.js";
+import { smsGatewayWebhook } from "./routes/sms-gateway-webhook.js";
+import { drainQueuedMessages } from "./ws/offline-drain.js";
+Find (2 of 2):
+  app.use(`/api/${API_VERSION}/linking`, linkingRoutes);
+  app.use(`/api/${API_VERSION}/contacts`, contactsRoutes);
+  const httpServer = createServer(app);
+Replace with:
+  app.use(`/api/${API_VERSION}/linking`, linkingRoutes);
+  app.use(`/api/${API_VERSION}/contacts`, contactsRoutes);
+  // S4-B8: dashboard login + read-only reports list (MANDATORY EXTRA REVIEW).
+  app.use(`/api/${API_VERSION}/admin`, adminRoutes);
+  const httpServer = createServer(app);
+Step 4 — Create apps/backend/src/db/create-dashboard-admin.ts
+New file. Paste exactly:
+/**
+ * S4-B8 — Create (or reset the password of) one Admin Dashboard account.
+ *
+ * Usage (from the repo root; DATABASE_URL = the database the backend uses):
+ *   PowerShell:
+ *     $env:ADMIN_EMAIL="moderator@whitepixeltechnologies.in"; 
+$env:ADMIN_PASSWORD="<at least 12 characters>"
+ *     pnpm --filter @wpt/backend exec tsx src/db/create-dashboard-admin.ts
+ *
+ * The password is stored only as a bcrypt hash. Never commit it, never put
+ * it in a Planka card or a chat. Clear the variables afterwards:
+ *     Remove-Item Env:ADMIN_PASSWORD
+ */
+import "dotenv/config"; // reads apps/backend/.env
+import bcrypt from "bcryptjs";
+import { eq } from "drizzle-orm";
+import { getDb } from "./index.js";
+import { dashboardAdmins } from "./dashboard-admins-schema.js";
+async function main(): Promise<void> {
+  const email = (process.env.ADMIN_EMAIL ?? "").toLowerCase().trim();
+  const password = process.env.ADMIN_PASSWORD ?? "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Set ADMIN_EMAIL 
+to a valid email address.");
+  if (password.length < 12) throw new Error("Set ADMIN_PASSWORD to at least 12 
+characters.");
+  const db = getDb();
+  const passwordHash = await bcrypt.hash(password, 12);
+  const [existing] = await db
+    .select({ id: dashboardAdmins.id })
+    .from(dashboardAdmins)
+    .where(eq(dashboardAdmins.email, email))
+    .limit(1);
+  if (existing) {
+    await db
+      .update(dashboardAdmins)
+      .set({ passwordHash, updatedAt: new Date() })
+      .where(eq(dashboardAdmins.id, existing.id));
+    console.log(`Password reset for ${email}.`);
+  } else {
+    await db.insert(dashboardAdmins).values({ email, passwordHash, role: "admin" 
+});
+    console.log(`Admin created: ${email}.`);
+  }
+}
+main()
+  .catch((err) => {
+    console.error("FAILED:", err instanceof Error ? err.message : err);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    void getDb().$client.end();
+  });
+Step 5 — Create apps/backend/src/routes/admin-reports.test.ts
+New file. Paste exactly:
+/**
+ * S4-B8 — unit test for the /admin/reports query check (no database needed).
+ * Run: pnpm --filter @wpt/backend exec tsx src/routes/admin-reports.test.ts
+ */
+import assert from "node:assert/strict";
+import { parseReportsQuery } from "./admin.js";
+assert.deepEqual(parseReportsQuery({}), { status: null, limit: 50, offset: 0 }, 
+"defaults");
+assert.deepEqual(parseReportsQuery({ status: "pending", limit: "10", offset: "20" 
+}), { status: "pending", limit: 10, offset: 20 });
+assert.equal(parseReportsQuery({ status: "deleted" }).status, null, "unknown status 
+ignored");
+assert.equal(parseReportsQuery({ status: ["pending"] }).status, null, "array 
+ignored");
+assert.equal(parseReportsQuery({ limit: "5000" }).limit, 100, "limit capped at 
+100");
+assert.equal(parseReportsQuery({ limit: "0" }).limit, 1, "limit at least 1");
+assert.equal(parseReportsQuery({ limit: "abc" }).limit, 50, "bad limit -> 
+default");
+assert.equal(parseReportsQuery({ offset: "-3" }).offset, 0, "negative offset -> 
+0");
+console.log("admin-reports.test.ts: all checks passed");
+Step 6 — Edit apps/backend/package.json
+Change only these parts (Ctrl+F to find each one; it appears once):
+Find:
+  "type": "module",
+  "scripts": {
+    "test": "tsx src/verification/reverse-sms.test.ts && tsx src/db/pool-
+guard.test.ts && tsx src/routes/relay-limits.test.ts && tsx src/routes/otp-verify-
+response.test.ts && tsx src/auth/post-remediation.test.ts && tsx src/utils/phone-
+hash.test.ts && tsx src/routes/contacts.test.ts",
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+Replace with:
+  "type": "module",
+  "scripts": {
+    "test": "tsx src/verification/reverse-sms.test.ts && tsx src/db/pool-
+guard.test.ts && tsx src/routes/relay-limits.test.ts && tsx src/routes/otp-verify-
+response.test.ts && tsx src/auth/post-remediation.test.ts && tsx src/utils/phone-
+hash.test.ts && tsx src/routes/contacts.test.ts && tsx src/routes/admin-
+reports.test.ts",
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+Step 7 — Create apps/web/app/console/page.tsx
+New file. Paste exactly:
+// S4-B8 — Admin Dashboard: hidden route inside the Web app (TAD §15.3).
+// Not linked from anywhere. Being hidden is NOT the protection: every API
+// call needs a dashboard admin token (aud "dashboard"), checked by the backend.
+import type { Metadata } from "next";
+import type { JSX } from "react";
+import { AdminConsole } from "./admin-console";
+export const metadata: Metadata = {
+  title: "Sealine Admin",
+  robots: { index: false, follow: false },
+};
+export default function ConsolePage(): JSX.Element {
+  return <AdminConsole />;
+}
+Step 8 — Create apps/web/app/console/admin-api.ts
+New file. Paste exactly:
+// S4-B8 — Admin Dashboard calls. Separate from lib/api-client.ts on purpose:
+// a dashboard token must never be mixed with a user session.
+//
+// The token is kept in sessionStorage: closing the tab signs the admin out.
+// It expires on the server after 8 hours.
+import { API_BASE } from "../lib/config";
+const TOKEN_KEY = "sealine.adminToken.v1";
+export type AdminReport = {
+  id: string;
+  reportedPhoneHash: string | null;
+  reportedGroupId: string | null;
+  reasonCategory: string | null;
+  status: "pending" | "reviewed" | "actioned" | "dismissed";
+  createdAt: string;
+  evidenceExpiresAt: string;
+  reviewedAt: string | null;
+  actionedAt: string | null;
+};
+export class AdminApiError extends Error {
+  readonly status: number;
+  constructor(status: number, code: string) {
+    super(code);
+    this.status = status;
+  }
+}
+export function loadAdminToken(): string | null {
+  try {
+    return window.sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+export function clearAdminToken(): void {
+  try {
+    window.sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+async function readError(res: Response): Promise<AdminApiError> {
+  const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+  return new AdminApiError(res.status, typeof body?.error === "string" ? body.error 
+: `HTTP_${res.status}`);
+}
+export async function adminLogin(email: string, password: string): Promise<{ token: 
+string; email: string }> {
+  const res = await fetch(`${API_BASE}/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!res.ok) throw await readError(res);
+  const data = (await res.json()) as { token: string; email: string };
+  try {
+    window.sessionStorage.setItem(TOKEN_KEY, data.token);
+  } catch {
+    /* the token lives in memory for this page only */
+  }
+  return data;
+}
+async function adminGet<T>(path: string, token: string): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, { headers: { Authorization: `Bearer 
+${token}` } });
+  if (!res.ok) throw await readError(res);
+  return (await res.json()) as T;
+}
+export function adminMe(token: string): Promise<{ email: string; role: string }> {
+  return adminGet("/admin/me", token);
+}
+export function adminReports(
+  token: string,
+  opts: { status: string | null; offset: number },
+): Promise<{ reports: AdminReport[]; hasMore: boolean }> {
+  const q = new URLSearchParams({ limit: "50", offset: String(opts.offset) });
+  if (opts.status) q.set("status", opts.status);
+  return adminGet(`/admin/reports?${q.toString()}`, token);
+}
+Step 9 — Create apps/web/app/console/admin-console.tsx
+New file. Paste exactly:
+"use client";
+// S4-B8 — Admin Dashboard (Could have): sign in + READ-ONLY reports list.
+//
+// Not in this card (later, after the mandatory security review): report
+// detail and evidence, Warn / Restrict / Ban / Dismiss buttons, password
+// reset by email.
+import { useCallback, useEffect, useState, type FormEvent, type JSX } from "react";
+import {
+  AdminApiError,
+  adminLogin,
+  adminMe,
+  adminReports,
+  clearAdminToken,
+  loadAdminToken,
+  type AdminReport,
+} from "./admin-api";
+const FILTERS: Array<{ label: string; value: string | null }> = [
+  { label: "All", value: null },
+  { label: "Pending", value: "pending" },
+  { label: "Reviewed", value: "reviewed" },
+  { label: "Actioned", value: "actioned" },
+  { label: "Dismissed", value: "dismissed" },
+];
+function when(iso: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? "—"
+    : d.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", 
+minute: "2-digit", hour12: false });
+}
+function target(r: AdminReport): string {
+  if (r.reportedGroupId) return `Group ${r.reportedGroupId.slice(0, 8)}…`;
+  if (r.reportedPhoneHash) return `User #${r.reportedPhoneHash.slice(0, 10)}`;
+  return "—";
+}
+function LoginForm({ onSignedIn }: { onSignedIn: (token: string, email: string) => 
+void }): JSX.Element {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await adminLogin(email, password);
+      setPassword("");
+      onSignedIn(r.token, r.email);
+    } catch (err) {
+      if (err instanceof AdminApiError && err.status === 401) setError("Wrong email 
+or password.");
+      else if (err instanceof AdminApiError && err.status === 429) setError("Too 
+many attempts. Try again in 15 minutes.");
+      else setError("Can't reach the server. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <main className="linking" aria-labelledby="admin-title">
+      <form className="linking-inner" onSubmit={submit} style={{ maxWidth: 360, 
+width: "100%" }}>
+        <h1 id="admin-title" className="linking-title">
+          Sealine Admin
+        </h1>
+        <p className="linking-sub">Staff sign-in</p>
+        <label className="sg-label" htmlFor="admin-email" style={{ paddingLeft: 0 
+}}>
+          Email
+        </label>
+        <input
+          id="admin-email"
+          className="sb-search"
+          type="email"
+          autoComplete="username"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          required
+        />
+        <label className="sg-label" htmlFor="admin-password" style={{ paddingLeft: 
+0 }}>
+          Password
+        </label>
+        <input
+          id="admin-password"
+          className="sb-search"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          required
+        />
+        {error ? (
+          <p className="cm-err" role="alert" style={{ marginTop: 12 }}>
+            {error}
+          </p>
+        ) : null}
+        <button type="submit" className="btn btn-primary btn-block" disabled={busy} 
+style={{ marginTop: 16 }}>
+          {busy ? "Signing in…" : "Sign in"}
+        </button>
+      </form>
+    </main>
+  );
+}
+function ReportsList({ token, email, onSignOut }: { token: string; email: string; 
+onSignOut: () => void }): JSX.Element {
+  const [filter, setFilter] = useState<string | null>("pending");
+  const [rows, setRows] = useState<AdminReport[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const load = useCallback(
+    async (offset: number) => {
+      setState("loading");
+      try {
+        const r = await adminReports(token, { status: filter, offset });
+        setRows((prev) => (offset === 0 ? r.reports : [...prev, ...r.reports]));
+        setHasMore(r.hasMore);
+        setState("ready");
+      } catch (err) {
+        if (err instanceof AdminApiError && err.status === 401) {
+          onSignOut(); // expired (8 h) or the admin was removed
+          return;
+        }
+        setState("error");
+      }
+    },
+    [token, filter, onSignOut],
+  );
+  useEffect(() => {
+    void load(0);
+  }, [load]);
+  return (
+    <main style={{ padding: "24px 32px", maxWidth: 1100, margin: "0 auto" }}>
+      <header style={{ display: "flex", alignItems: "center", justifyContent: 
+"space-between", gap: 16 }}>
+        <div>
+          <h1 className="gate-title" style={{ fontSize: 24, margin: 0 }}>
+            Reports
+          </h1>
+          <p className="muted" style={{ margin: "4px 0 0" }}>
+            Read-only · signed in as {email}
+          </p>
+        </div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onSignOut}>
+          Sign out
+        </button>
+      </header>
+      <div className="seg-row" role="tablist" aria-label="Filter by status" style=
+{{ margin: "20px 0", maxWidth: 520 }}>
+        {FILTERS.map((f) => (
+          <button
+            key={f.label}
+            type="button"
+            role="tab"
+            aria-selected={filter === f.value}
+            className={filter === f.value ? "seg seg-on" : "seg"}
+            onClick={() => setFilter(f.value)}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+      {state === "error" ? (
+        <p className="cm-err" role="alert">
+          Couldn&apos;t load reports.{" "}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => 
+void load(0)}>
+            Try again
+          </button>
+        </p>
+      ) : null}
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }} 
+data-testid="reports-table">
+        <thead>
+          <tr className="muted" style={{ textAlign: "left" }}>
+            <th style={{ padding: "8px 6px" }}>Filed</th>
+            <th style={{ padding: "8px 6px" }}>Reason</th>
+            <th style={{ padding: "8px 6px" }}>Reported</th>
+            <th style={{ padding: "8px 6px" }}>Status</th>
+            <th style={{ padding: "8px 6px" }}>Evidence kept until</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.id} style={{ borderTop: "1px solid var(--line-soft)" }} 
+data-testid="report-row">
+              <td style={{ padding: "10px 6px" }}>{when(r.createdAt)}</td>
+              <td style={{ padding: "10px 6px" }}>{r.reasonCategory ?? "—"}</td>
+              <td className="mono" style={{ padding: "10px 6px" }}>
+                {target(r)}
+              </td>
+              <td style={{ padding: "10px 6px" }}>
+                <span className={r.status === "pending" ? "chip chip-accent" : 
+"chip"}>{r.status}</span>
+              </td>
+              <td style={{ padding: "10px 6px" }}>{when(r.evidenceExpiresAt)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {state === "ready" && rows.length === 0 ? <p className="empty">No reports 
+here.</p> : null}
+      {state === "loading" ? <p className="muted">Loading…</p> : null}
+      {hasMore && state === "ready" ? (
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => 
+void load(rows.length)} style={{ marginTop: 16 }}>
+          Load more
+        </button>
+      ) : null}
+    </main>
+  );
+}
+export function AdminConsole(): JSX.Element | null {
+  const [token, setToken] = useState<string | null | undefined>(undefined);
+  const [email, setEmail] = useState("");
+  useEffect(() => {
+    const t = loadAdminToken();
+    if (!t) {
+      setToken(null);
+      return;
+    }
+    adminMe(t)
+      .then((me) => {
+        setEmail(me.email);
+        setToken(t);
+      })
+      .catch(() => {
+        clearAdminToken();
+        setToken(null);
+      });
+  }, []);
+  const signOut = useCallback(() => {
+    clearAdminToken();
+    setToken(null);
+    setEmail("");
+  }, []);
+  if (token === undefined) return null;
+  if (!token) {
+    return (
+      <LoginForm
+        onSignedIn={(t, e) => {
+          setEmail(e);
+          setToken(t);
+        }}
+      />
+    );
+  }
+  return <ReportsList token={token} email={email} onSignOut={signOut} />;
+}
+Step 10 — Create apps/web/scripts/admin-e2e.ts
+New file. Paste exactly:
+/**
+ * S4-B8 — Admin Dashboard (login + read-only reports list) end-to-end test
+ * against a RUNNING backend on your LOCAL database.
+ *
+ * First create a test admin on the LOCAL database (see the S4-B8 page), then:
+ *   ADMIN_EMAIL=... ADMIN_PASSWORD=... SMS_GATEWAY_WEBHOOK_SECRET=... \
+ *   pnpm --filter @wpt/web exec tsx scripts/admin-e2e.ts
+ */
+import { API, check, finish, phoneLogin, post, randomPhone, requireSecret, type 
+Json } from "./e2e-helpers";
+async function get(path: string, token?: string): Promise<{ status: number; json: 
+Json }> {
+  const r = await fetch(`${API}${path}`, { headers: token ? { Authorization: 
+`Bearer ${token}` } : {} });
+  return { status: r.status, json: await r.json().catch(() => null) };
+}
+async function main() {
+  requireSecret();
+  const email = process.env.ADMIN_EMAIL ?? "";
+  const password = process.env.ADMIN_PASSWORD ?? "";
+  if (!email || !password) {
+    console.error("Set ADMIN_EMAIL and ADMIN_PASSWORD (a test admin on your LOCAL 
+database).");
+    process.exit(2);
+  }
+  console.log("S4-B8 admin dashboard end-to-end test\n");
+  let r = await post("/admin/login", { email, password: password + "x" });
+  check("wrong password -> 401", r.status === 401 && r.json?.error === 
+"INVALID_CREDENTIALS", r);
+  r = await post("/admin/login", { email: "nobody-" + email, password });
+  check("unknown email -> the same 401", r.status === 401 && r.json?.error === 
+"INVALID_CREDENTIALS", r);
+  r = await post("/admin/login", { email, password });
+  check("right password -> 200 with a token", r.status === 200 && typeof 
+r.json?.token === "string", r.status);
+  const token = r.json?.token as string;
+  // A user files a report so the list has something in it.
+  const reporter = await phoneLogin(randomPhone(), "Reporter Tester");
+  const offender = randomPhone();
+  r = await post(
+    "/reports/file",
+    { reportedPhone: offender, messages: [{ content: "test evidence", createdAt: 
+new Date().toISOString() }] },
+    reporter.accessToken,
+  );
+  check("a user files a report -> 200/201", r.status === 200 || r.status === 201, 
+r);
+  r = await get("/admin/reports");
+  check("reports without a token -> 401", r.status === 401, r);
+  r = await get("/admin/reports", reporter.accessToken);
+  check("reports with a USER token -> 401 (audience check)", r.status === 401, r);
+  r = await get("/admin/reports?status=pending&limit=5", token);
+  check("reports with the admin token -> 200", r.status === 200 && 
+Array.isArray(r.json?.reports), r.status);
+  const first = r.json?.reports?.[0] ?? {};
+  check("newest report is first and pending", first.status === "pending", first);
+  check(
+    "list is read-only data: no evidence, no message text, no phone numbers",
+    !("decryptedMessageSnapshot" in first) && 
+!JSON.stringify(r.json).includes(offender) && 
+!JSON.stringify(r.json).includes("test evidence"),
+    Object.keys(first),
+  );
+  check("limit is respected", r.json.reports.length <= 5, r.json.reports.length);
+  r = await get("/admin/me", token);
+  check("me -> the signed-in email", r.status === 200 && r.json?.email === 
+email.toLowerCase(), r);
+  finish();
+}
+main().catch((err) => {
+  console.error("\nCRASHED:", err instanceof Error ? err.message : err);
+  process.exit(1);
+});
+Step 11 — Run the repo checks
+pnpm run lint
+pnpm run typecheck
+pnpm run test
+pnpm --filter @wpt/web build
+✅ All four finish with no errors. (The mobile lint prints 9 old warnings; warnings are fine, errors are not.)
+Step 12 — Make a TEST admin on your LOCAL database
+With apps/backend/.env pointing at your LOCAL database:
+$env:ADMIN_EMAIL="test-admin@wpt.local"
+$env:ADMIN_PASSWORD="<make one up, 12+ characters>"
+pnpm --filter @wpt/backend exec tsx src/db/create-dashboard-admin.ts
+✅ Admin created: test-admin@wpt.local.
+Step 13 — Run the end-to-end test (LOCAL database)
+Restart the backend. Terminal 1 (your apps/backend/.env must point at your LOCAL Postgres, never 
+Supabase):
+pnpm --filter @wpt/backend dev
+Terminal 2 (PowerShell), the same values as in apps/backend/.env :
+$env:SMS_GATEWAY_WEBHOOK_SECRET="<same as backend .env>"
+( $env:ADMIN_EMAIL and $env:ADMIN_PASSWORD are still set from the last step.)
+pnpm --filter @wpt/web exec tsx scripts/admin-e2e.ts
+✅ 11 passed, 0 failed . Then clear the password: Remove-Item Env:ADMIN_PASSWORD .
+Step 14 — Test the page (record this)
+Before you start: file one report from the phone app (or with the admin-e2e script, which files one).
+1. Open http://localhost:3000/console. ✅ The sign-in form.
+2. Wrong password. ✅ "Wrong email or password."
+3. Right password. ✅ The Reports list, with your test report under Pending.
+4. Click each filter. ✅ The list changes.
+5. Press F5. ✅ Still signed in. Close the tab and open /console again. ✅ Signed out.
+6. Sign in, then delete the admin in your LOCAL database ( DELETE FROM dashboard_admins 
+WHERE email='test-admin@wpt.local'; ) and click a filter. ✅ Back to the sign-in form.
+7. Open http://localhost:3000. ✅ The normal app; nothing links to /console .
+Do not show the password in the video.
+Step 15 — Commit, push, PR, merge
+git add -A
+git status
+✅ git status lists only the files in the steps above. If anything else shows ( .env , videos, 
+Tasks.txt , notes), run git restore --staged <file> for it.
+git commit -m "S4-B8: admin dashboard login + read-only reports list"
+git push -u origin s4/b8-admin-reports
+Open the PR into main . Your teammate reviews it against this page and approves. Merge it.
+Step 16 — Real admin account (Samson only)
+Do not create an admin on Supabase yourselves. After the merge, comment on the card: "B8 merged; 
+production admin to be created by Samson with create-dashboard-admin.ts". The admin email and 
+password are his.
+DONE WHEN
+PR merged · admin-e2e 11 passed (screenshot) · video of the "Test the page" step (items 1–7) on the 
+card · the "Real admin account" comment posted.
+S4-B9 — Missed-call fallback: finish the research — 
+Helping Doc
+WHAT WAS REVIEWED
+Your report ( S4-B9-MISSED-CALL-RESEARCH.md and S4-B9-PLANKA-COMMENT.md on your 
+branch) answers step 1 correctly: the SMS gateway app sends only SMS/MMS webhooks 
+( sms:received , sms:sent , sms:delivered , …), with no call events.
+It is not finished, for two reasons:
+1. Step 2 missed the obvious candidate. The same developer as our SMS gateway (capcom6) 
+publishes CallGate ( github.com/call-gate-app/android-app ), Apache-2.0, installed by 
+APK. Its README lists webhook events call:ringing , call:started and call:ended , 
+and the call:ringing example carries a phoneNumber . A missed call would look like 
+call:ringing → call:ended with no call:started . It was not in your alternatives table.
+2. The permission argument doesn't hold for our setup. The report says call-log access is "hard-
+restricted" and blocked by Google Play policy. But the gateway phone does not install from Play: it 
+Field
+Detail
+Task number
+S4-B9
+Task name
+Missed-call fallback (research first) — redo step 2
+Team
+Team Beta (Pravan & Jenslin)
+Track
+Research (no code)
+Sprint
+Sprint 4
+Priority
+Could have
+Due
+7 Dec 2026, 11:59 PM (passed — finish as soon as 
+possible)
+Branch
+None (no code, nothing committed)
+Depends on
+Nothing
+Planka card
+S4-B9 — Missed-call fallback (research first)
+sideloads APKs. Our SMS gateway app is sideloaded the same way and already reads SMS, which 
+is the same kind of restricted permission. The Play policy applies to apps published on Play, not to 
+our own gateway phone. Users of Sealine would only dial a number; the Sealine app itself would 
+need no call permission.
+Also: the research files were committed into the repo root. Research goes on the card (and Docmost), 
+not into git.
+STEPS
+Step 1 — Read CallGate
+Open https://github.com/call-gate-app/android-app (README, Releases, Issues). Write 
+down:
+licence, latest release version and date, open issues about webhooks or calls
+exact webhook event names, and what payload.phoneNumber contains for an incoming call
+the permissions it asks for (open its AndroidManifest.xml in the repo)
+whether it can run on the same phone as the SMS gateway app (both run a local server: which 
+ports?)
+Step 2 — Test it for free on a spare Android phone (NOT the gateway phone)
+1. Install the CallGate APK from its GitHub Releases. Grant the permissions it asks for.
+2. On your laptop (same Wi-Fi), start a tiny listener that prints every request:
+node -e "require('http').createServer((q,s)=>{let 
+b='';q.on('data',d=>b+=d);q.on('end',()=>{console.log(new 
+Date().toISOString(),q.url,b);s.end('ok')})}).listen(8099)"
+3. Register webhooks for call:ringing , call:started and call:ended to 
+http://<laptop LAN IP>:8099/ (follow the CallGate README; its API is like the SMS 
+gateway's).
+4. From another phone: (a) call and hang up before it is answered (missed call), (b) call and answer, 
+(c) call and reject.
+5. Copy the three printed outputs. Hide the last 6 digits of every phone number before you post 
+anything.
+Step 3 — Post the result on the card
+Replace your earlier comment with this format:
+Gateway app supports call webhooks: NO (link to the webhook docs)
+Alternatives:
+- CallGate — github.com/call-gate-app/android-app — Apache-2.0 — <last release + 
+date> — same phone as SMS gateway? <yes/no + why>
+- <any other you found, same format, or "none">
+Test on a spare phone: missed / answered / rejected → events received: <list per 
+case>; caller number present: <yes/no>
+Can we tell "missed" from "rejected"? <yes/no + how>
+Risk: caller ID is easier to fake than an SMS sender — fallback only
+Recommendation: build / don't build (one line why)
+Step 4 — Move the full report to Docmost
+Paste the full report (your old one plus the CallGate findings) into Docmost › WPT 101 - A › Sprint 4 – 
+Helping Docs › Team Beta › S4-B9 research. Nothing goes into git: your old branch, which holds the two 
+research files, is archived in S4-B10.
+DONE WHEN
+The new comment is on the card, with the CallGate test results (numbers hidden), and the report is on 
+Docmost. Samson decides whether it gets built. No code in this card.
+Field
+Detail
+Task number
+S4-B10
+Task name
+Handover: web README, known issues, 
+walkthrough video
+Team
+Team Beta (Pravan & Jenslin)
+Track
+Web
+Sprint
+Sprint 4
+Priority
+Must have
+Due
+7 Dec 2026, 11:59 PM (passed — finish as soon as 
+possible) — the LAST thing you do
+Branch
+s4/b10-handover
+Depends on
+S4-B4 fix, B5, B6, B7 and B8 merged
+Planka card
+S4-B10 — Handover (shared page with A10 / C9)
+S4-B10 — Handover: web README, known issues, video 
+— Helping Doc
+WHAT
+The shared handover page (A10 / B10 / C9) still applies: README, known issues, a 10–15 min video. 
+This page gives Team Beta's README and known-issue rows ready to paste, plus the clean-up of your old 
+branches.
+Your branch already had apps/web/README.md and KNOWN_ISSUES.md , but they describe the code 
+that was not merged ( /chats/list , contact_name , the api/ forwarders). The versions below 
+describe what is on main after B4–B8. The reverse-SMS section of your apps/backend/README.md
+is good and is kept (two lines change).
+If KNOWN_ISSUES.md already exists on main (another team merged first): don't replace it. Add only the 
+11 W- rows to its table.
+STEPS
+Step 1 — Start a clean branch from main
+Your branch s4/b5-web-chat-list is NOT used for code (Step 9 archives it). Start from main:
+git checkout main
+git pull origin main
+git fetch origin
+git checkout -b s4/b10-handover
+pnpm install
+Step 2 — Bring over your backend README (reverse-SMS section) and fix two lines
+git checkout origin/s4/b5-web-chat-list -- apps/backend/README.md
+Then in apps/backend/README.md :
+Find:
+- `apps/web/README.md` — web routes, storage keys, relay proxies, admin UI.
+Replace with:
+- `apps/web/README.md` — the web app, its storage keys, the APIs it calls, the 
+admin UI.
+Find:
+- `S4-B9-MISSED-CALL-RESEARCH.md` — why the missed-call fallback is deferred.
+Replace with:
+- The S4-B9 Planka card comment — missed-call fallback research.
+Step 3 — Create apps/web/README.md
+New file. Paste exactly:
+# Sealine Web (`apps/web`)
+## What this part does
+Sealine on a computer browser, linked to the user's phone (TAD §12).
+- **Link a browser:** the browser shows a QR code; the phone scans it in *Settings 
+› Scan QR Code*. Without a link, the browser shows only the QR screen (TAD §12.2).
+- **One browser at a time:** linking a new browser logs the old one out. The phone 
+is never logged out by Web (S4-B4).
+- **Chat list and New Chat:** New Chat lists the contacts the phone already synced 
+(server-side match). Web never asks for a Contacts permission and has no invite 
+option (design lock).
+- **1:1 text messages:** send and receive, with the 4 message states: red clock 
+(failed), green clock (sent), grey circle (delivered), blue circle (read) (PRD 
+§5.5).
+- **Admin Dashboard:** hidden route `/console`. Staff sign in and see a read-only 
+reports list (S4-B8).
+Encryption is the **STUB** (not real encryption) until the security review. The 
+conversation header says "Test mode: not encrypted yet" while it is.
+## How to run it (exact commands)
+From the repo root:
+```
+pnpm install
+copy apps\web\.env.example apps\web\.env.local      (macOS/Linux: cp 
+apps/web/.env.example apps/web/.env.local)
+pnpm --filter @wpt/backend dev                       (terminal 1, port 4000)
+pnpm --filter @wpt/web dev                           (terminal 2, port 3000)
+```
+Open http://localhost:3000. Link it with the phone app (both must reach the same 
+backend).
+Production build: `pnpm --filter @wpt/web build` then `pnpm --filter @wpt/web 
+start`.
+Admin Dashboard: http://localhost:3000/console. Create an admin first (see the S4-
+B8 Docmost page):
+`pnpm --filter @wpt/backend exec tsx src/db/create-dashboard-admin.ts` with 
+`ADMIN_EMAIL` and `ADMIN_PASSWORD` set.
+## Environment variables (name — what it is — where the value comes from; NO real 
+values)
+| Name | What it is | Where the value comes from |
+|---|---|---|
+| `NEXT_PUBLIC_BACKEND_URL` | Backend the browser talks to (no `/api/v1`, no 
+trailing slash) | `http://localhost:4000` locally; the deployed backend URL 
+otherwise |
+| `BACKEND_URL` | Backend for the test scripts | Same as above |
+| `SMS_GATEWAY_WEBHOOK_SECRET` | Signs the fake gateway webhooks in the test 
+scripts | Same value as the backend's `.env` (local only) |
+| `GLOBAL_SALT` | Contact hashing salt, used by `contacts-e2e.ts` only | Same value 
+as the backend's `.env` (local only) |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | A test admin, used by `admin-e2e.ts` only | 
+Made by you on your LOCAL database |
+`NEXT_PUBLIC_…` values are built into the page and visible to everyone. Never put a 
+secret in one.
+## Main files (path — one line each)
+| Path | What it is |
+|---|---|
+| `app/page.tsx` | Home page; renders `WebRoot` |
+| `app/wpt/web-root.tsx` | The only branch: session → `ChatApp`, no session → 
+`LinkGate` (QR) |
+| `app/wpt/link-gate.tsx`, `linking-screen.tsx` | QR screen; refreshes the code 
+every 55 s (S4-B3) |
+| `app/wpt/chat-app.tsx` | Rail, chat list, search, logout (S4-B5) |
+| `app/wpt/new-chat-panel.tsx` | New Chat: synced contacts, search, no invite (S4-
+B5) |
+| `app/wpt/thread.tsx` | Open conversation, composer, status icons, retry (S4-B6) |
+| `app/wpt/ui.tsx` | Avatar, status icon (same colours as mobile), time formats |
+| `app/lib/api-client.ts` | Every backend call; refreshes the 1-hour token; ends 
+the session (S4-B4) |
+| `app/lib/socket.ts` | The live connection; `force_logout` and "Session revoked" 
+end the session (S4-B4) |
+| `app/lib/web-session.ts` | Session in `localStorage` (`sealine.webSession.v1`) |
+| `app/lib/chat-store.ts` | Chats and messages, kept ONLY in this browser 
+(`sealine.chats.v1.<userId>`) |
+| `app/lib/messaging.ts` | Outbox, receive, ack, read receipts, status sync (S4-B6) 
+|
+| `app/lib/message-crypto.ts` | The ONLY file allowed to import `@wpt/crypto` (S4-
+B7) |
+| `app/console/*` | Admin Dashboard: sign in + reports list (S4-B8) |
+| `.eslintrc.cjs` | Lint rule that blocks crypto imports outside `message-
+crypto.ts` |
+| `scripts/*.ts` | End-to-end test scripts (see Tests) |
+## How it talks to the rest (APIs / sockets / packages it uses)
+REST (`NEXT_PUBLIC_BACKEND_URL` + `/api/v1`), always through `app/lib/api-
+client.ts`:
+| Call | Used for |
+|---|---|
+| `POST /linking/logoff` | Log out of this browser |
+| `POST /onboarding/refresh` | New access token (every hour); one refresh at a time 
+across tabs |
+| `POST /profile/get` | Own name (account initials) |
+| `POST /contacts/synced` | New Chat list (people the phone matched with `POST 
+/contacts/match`) |
+| `POST /relay/send` | Send `{ clientMessageId, recipientUserId, ciphertext, 
+messageType: "text" }` |
+| `POST /relay/ack` | "I have it" → sender's grey circle |
+| `POST /relay/status/read` | "I read it" → sender's blue circle |
+| `POST /relay/status/sync` | Re-check my messages' status on every connect |
+| `POST /relay/status/failed` | Tell the server a message gave up after 5 tries |
+| `POST /admin/login`, `GET /admin/me`, `GET /admin/reports` | Admin Dashboard 
+(separate admin token in `sessionStorage`) |
+Socket.IO, path `/realtime`:
+- namespace `/linking`: `register` → `accountLinked` / `linkExpired` (QR screen 
+only)
+- main namespace (auth: token, userId, deviceId): `force_logout`, `message` (has 
+`senderUserId`), `message_status`
+Message format, shared with the phone app: the ciphertext is 
+`encryptForDevice(plaintext)` from `@wpt/crypto/message-crypto`; the plaintext is 
+the message text itself; `clientMessageId` is a v4 UUID.
+Packages: `@wpt/shared` (`MAX_TEXT_LENGTH` = 65,536), `@wpt/crypto` (only via 
+`message-crypto.ts`).
+## Tests (exact commands + what passing looks like)
+Repo checks (CI runs these on every PR): `pnpm run lint`, `pnpm run typecheck`, 
+`pnpm run test`. Passing: no errors.
+No backend needed:
+- `pnpm --filter @wpt/web exec tsx scripts/crypto-check.ts` → `7 passed, 0 failed`
+Needs the backend running on your LOCAL database, and the variables from the table 
+above:
+| Command | Passing looks like |
+|---|---|
+| `pnpm --filter @wpt/web exec tsx scripts/linking-e2e.ts` | `17 passed, 0 failed` 
+|
+| `pnpm --filter @wpt/web exec tsx scripts/session-e2e.ts` | `11 passed, 0 failed` 
+|
+| `pnpm --filter @wpt/web exec tsx scripts/contacts-e2e.ts` | `12 passed, 0 failed` 
+|
+| `pnpm --filter @wpt/web exec tsx scripts/messaging-e2e.ts` | `14 passed, 0 
+failed` |
+| `pnpm --filter @wpt/web exec tsx scripts/admin-e2e.ts` | `11 passed, 0 failed` |
+Never point the test scripts at Supabase. They create test accounts.
+## Not finished / known limits
+See `KNOWN_ISSUES.md` (rows W-01 to W-11). The big ones:
+- Encryption is the STUB. Real Signal needs one ciphertext per recipient device.
+- Web shows only what this browser sent or received. It does not copy the phone's 
+history, and messages the user sends from the phone do not appear on Web.
+- Groups, media, voice notes, reply, delete, typing indicator, block/report and 
+settings are not on Web yet.
+- Admin Dashboard is read-only; Warn/Restrict/Ban/Dismiss are not on the screen. 
+Dashboard login and moderation need the mandatory security review.
+Step 4 — Create KNOWN_ISSUES.md
+New file in the repo root. Paste exactly:
+# Known issues
+Everything we know is broken, unfinished or skipped at the end of Sprint 4.
+Each team adds its own rows (Alpha: T-, Beta: W-, Charlie: M-).
+| ID | Area | What is wrong / missing | How to reproduce | Severity (High/Med/Low) 
+| Card |
+|---|---|---|---|---|---|
+| W-01 | Web crypto | Messages use the STUB, not real encryption. The server and 
+database can read them. | Send a message; the conversation header says "Test mode: 
+not encrypted yet". | High | S4-B7 / S4-C1 |
+| W-02 | Web crypto | Web sends ONE ciphertext with `recipientUserId`; the backend 
+copies it to every device. Real Signal needs one ciphertext per recipient device 
+(`recipients` form of `/relay/send`). | Read `app/lib/messaging.ts` → `sendOne()`. 
+| High (blocks real encryption) | S4-B6 |
+| W-03 | Web history | Chats live only in this browser. Messages sent from the 
+phone don't appear on Web, the phone's history isn't copied, and logging out wipes 
+the browser's chats. | Send from the phone to a friend, then open the same chat on 
+Web. | Med | S4-B6 |
+| W-04 | Web storage | Chats are kept in `localStorage` (about 5 MB per site). Very 
+long chats can stop being saved; IndexedDB is needed. | Fill a chat with many 
+65,536-character messages, then reload. | Low | S4-B5 |
+| W-05 | Web groups | Groups are not on Web. Group messages addressed to the 
+browser are not acknowledged and stay queued (up to 30 days). | Send a group 
+message to a user who has Web linked. | Med | S4-B6 |
+| W-06 | Web messages | Only text works. Photos, voice notes and other types show 
+"can't be shown on Web yet". Reply, delete, typing indicator, in-chat search and 
+theme are not on Web. | Send a photo from the phone to a Web user. | Med | S4-B6 |
+| W-07 | Web names | A sender who is not in the synced contacts shows as "Sealine 
+user". | Message a Web user from a number that is not in their phone's contacts. | 
+Low | S4-B6 |
+| W-08 | Contacts | `contact_matches` only grows. A contact deleted on the phone 
+stays in Web's New Chat. | Match a number, delete it on the phone, sync again, open 
+New Chat on Web. | Low | S4-B5 |
+| W-09 | Admin Dashboard | Read-only. Sign out does not revoke the 8-hour admin 
+token on the server. No password reset by email. Dashboard login and moderation 
+need the mandatory security review. | Copy the admin token, sign out, call `GET 
+/admin/reports` with it. | Med | S4-B8 |
+| W-10 | Verification | No fallback for users who cannot send an SMS. Missed-call 
+research: see the S4-B9 card comment. | Try to verify on a SIM with no SMS balance. 
+| Med | S4-B9 |
+| W-11 | Contacts (phone) | The phone must hash numbers with the shared 
+`GLOBAL_SALT` (TAD §14.2: a disclosed brute-force limit). The mobile side of 
+`/contacts/match` is Charlie's S4-C4. | — | Low | S4-B5 / S4-C4 |
+Step 5 — Edit apps/web/.env.example
+Change only this part (Ctrl+F to find it; it appears once):
+Find:
+SMS_GATEWAY_WEBHOOK_SECRET=
+Replace with:
+SMS_GATEWAY_WEBHOOK_SECRET=
+# S4-B10 — also needed by the other web test scripts (LOCAL backend only):
+# contacts-e2e.ts: same value as the backend's GLOBAL_SALT
+GLOBAL_SALT=
+# admin-e2e.ts: a TEST admin made on your LOCAL database with create-dashboard-
+admin.ts
+ADMIN_EMAIL=
+ADMIN_PASSWORD=
+Step 6 — Check every command in the README works
+On a clean terminal, follow apps/web/README.md › "How to run it" and "Tests" exactly, on your LOCAL 
+database. ✅ Every number matches (17 / 11 / 12 / 14 / 11 / 7 passed). If a command in the README is 
+wrong, fix the README, not the test.
+Step 7 — Run the repo checks
+pnpm run lint
+pnpm run typecheck
+pnpm run test
+pnpm --filter @wpt/web build
+✅ All four finish with no errors. (The mobile lint prints 9 old warnings; warnings are fine, errors are not.)
+Step 8 — Commit, push, PR, merge
+git add -A
+git status
+✅ git status lists only the files in the steps above. If anything else shows ( .env , videos, 
+Tasks.txt , notes), run git restore --staged <file> for it.
+git commit -m "S4-B10: web handover docs"
+git push -u origin s4/b10-handover
+Open the PR into main . Your teammate reviews it against this page and approves. Merge it.
+Step 9 — Close your old branches
+Three Team Beta branches were never merged ( s4/b2-web-nextjs , s4/b4-one-web-session-
+clean2 , s4/b5-web-chat-list ). They are kept as tags, so nothing is lost. Then every Team Beta 
+branch is deleted:
+git fetch origin --prune
+git tag archive/s4-b2-web-nextjs origin/s4/b2-web-nextjs
+git tag archive/s4-b4-one-web-session-clean2 origin/s4/b4-one-web-session-clean2
+git tag archive/s4-b5-web-chat-list origin/s4/b5-web-chat-list
+git push origin archive/s4-b2-web-nextjs archive/s4-b4-one-web-session-clean2 
+archive/s4-b5-web-chat-list
+git branch -r | Select-String "origin/s4/b"
+Delete each branch that the last command lists (all of them are merged or archived now), one by one:
+git push origin --delete <branch name without origin/>
+✅ git branch -r shows no s4/b… branch. The 3 archive/s4-b… tags are on GitHub › Tags.
+Step 10 — Walkthrough video (10–15 min)
+Follow the shared handover page: folders and main files → run from scratch → demo every web feature 
+(link, one-browser rule, chat list, New Chat, send/receive with all 4 statuses, offline + reconnect, admin 
+console) → the top 3 known issues (W-01, W-02, W-03) and where they are in the code.
+Upload it to the card's Attachments (or a Google Drive link in the card). Never commit a video to git. Your 
+old B10-WALKTHROUGH.mp4 shows code that is not on main: record a new one. No passwords, tokens 
+or real phone numbers on screen.
+DONE WHEN
+PR merged · video on the card · old branches closed (screenshot of GitHub › Branches and › Tags) · 
+Teams Alpha and Charlie each comment that they could follow apps/web/README.md .
+I've sent all 7 Team Beta helping docs above, one message per card, in the order the team should do 
+them: B4 (fix), B5, B6, B7, B8, B9, B10. Each one has the task details table and the full Docmost page.
+What I found first: Beta had already built B4–B10 themselves, without docs.
+B4 is merged but has gaps. A logged-out browser comes back after a refresh. A browser that was 
+closed when it was logged out never finds out. The web app also stops working an hour after linking, 
+because nothing renews its access token. The B4 doc fixes all three.
+Their B5–B8 branch can't be merged. Its contacts route removes the user's own entry from 
+contact_hashes and files their address book under their own account. If it was ever run against 
+Supabase, that table is damaged. B5 includes a repair script that does a dry run first and changes 
+nothing unless they run it again with --apply . The branch also saved address-book names on the 
+server, which the TAD forbids, and built the chat list from messages the server deletes on delivery.
+B9 research missed the obvious option. CallGate, from the same developer as our SMS gateway 
+app, sends incoming-call webhooks that include the caller's number. The doc has them test it on a 
+spare phone.
+How the code was checked: I applied every doc step by step to a clean copy of main, and the result 
+matched the tested code exactly. Lint, typecheck, unit tests, the web build and the migrations-from-
+empty check all pass. All six web test scripts pass, and I ran the main flows in two real browsers: linking, 
+logout, sending, the 4 message states, offline and reconnect, blocking, and the admin page.
+Decisions for you:
+New table contact_matches (migration 028). It keeps only which registered users each phone 
+matched: no numbers, no names. Web's New Chat needs some server-side list like this, because of 
+the decision that Web reads contacts the phone already synced. Tell me if you'd rather handle it 
+another way.
+B8 lets admins log in to the dashboard for the first time, so it's on the mandatory security-review 
+list. I took out the report-detail view that showed decrypted evidence. Creating the production admin 
+account is left to you.
+Team Charlie: C4 has to call the new POST /contacts/match , which means the phone needs the 
+GLOBAL_SALT to hash numbers. C5 has to use the same message format as B6. I'll build both into 
+Charlie's docs.
+The 7 Dec due date has passed, so the tables say "finish as soon as possible." Planka has no connection 
+in this session, so I couldn't update the cards or post comments.
