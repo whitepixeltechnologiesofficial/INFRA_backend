@@ -94,6 +94,7 @@ export async function drainQueuedMessages(
           clientMessageId: pendingMessages.clientMessageId,
           recipientGroupId: pendingMessages.recipientGroupId,
           senderPhone: users.phoneNumber,
+          senderUserId: devices.userId,
         })
         .from(pendingMessages)
         .leftJoin(devices, eq(pendingMessages.senderDeviceId, devices.id))
@@ -113,6 +114,8 @@ export async function drainQueuedMessages(
         socket.emit("message", {
           id: r.id,
           senderDeviceId: r.senderDeviceId,
+          // S4-B6: who sent it, so the client knows which chat it belongs to.
+          senderUserId: r.senderUserId,
           ciphertext: r.ciphertext ? r.ciphertext.toString("hex") : null,
           messageType: r.messageType,
           sizeBytes: r.sizeBytes,

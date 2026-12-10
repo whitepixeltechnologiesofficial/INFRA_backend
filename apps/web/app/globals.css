@@ -1008,6 +1008,14 @@ input[type="search"]::-webkit-search-cancel-button {
   min-width: 0;
 }
 
+.sb-list-title {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
 .sb-actions {
   display: none;
 }

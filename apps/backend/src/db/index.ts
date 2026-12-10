@@ -6,6 +6,19 @@ import * as schema from "./schema.js";
 let _db: ReturnType<typeof drizzle<typeof schema>> | null = null;
 let _pool: pg.Pool | null = null;
 
+/** Returns the shared pg Pool used by Drizzle and raw-SQL background jobs. */
+export function getPool(): pg.Pool {
+  if (_pool) return _pool;
+
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) {
+    throw new Error("DATABASE_URL is not set");
+  }
+
+  _pool = createPool({ connectionString });
+  return _pool;
+}
+
 /**
  * Returns a shared Drizzle instance backed by a pg Pool.
  *
@@ -17,13 +30,7 @@ let _pool: pg.Pool | null = null;
 export function getDb() {
   if (_db) return _db;
 
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) {
-    throw new Error("DATABASE_URL is not set");
-  }
-
-  _pool = createPool({ connectionString });
-  _db = drizzle(_pool, { schema });
+  _db = drizzle(getPool(), { schema });
   return _db;
 }
 

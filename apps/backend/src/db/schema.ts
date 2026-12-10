@@ -19,3 +19,4 @@ export { dashboardSessions } from "./dashboard-sessions-schema.js";
 export { pushTokens } from "./push-tokens-schema.js";
 export { chatMutes } from "./chat-mutes-schema.js";
 export { rateLimitCounters } from "./rate-limit-counters-schema.js";
+export { contactMatches } from "./contact-matches-schema.js";
