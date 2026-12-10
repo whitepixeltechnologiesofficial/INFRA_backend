@@ -50,6 +50,9 @@ const requireAdmin: AdminMiddleware = async (req, res, next) => {
 // All moderation routes require an admin token.
 router.use(requireAdmin as unknown as Parameters<typeof router.use>[0]);
 
+// UUID validation regex
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Validate the request shape. actor is always the authenticated admin token. */
 function parsePayload(body: unknown): { ok: true; reportId: string } | { ok: false; error: string } {
   const b = body as { reportId?: string };
@@ -58,6 +61,10 @@ function parsePayload(body: unknown): { ok: true; reportId: string } | { ok: fal
   }
   if (typeof b.reportId !== "string" || !b.reportId) {
     return { ok: false, error: "reportId is required" };
+  }
+  // S4-A3 fix: a malformed id made Postgres throw (uuid cast) -> 500.
+  if (!UUID_RE.test(b.reportId)) {
+    return { ok: false, error: "reportId must be a UUID" };
   }
   return { ok: true, reportId: b.reportId };
 }
