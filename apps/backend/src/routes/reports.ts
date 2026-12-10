@@ -21,6 +21,9 @@ import { rateLimit } from "../middleware/rate-limit.js";
 import { isValidE164 } from "../middleware/validation.js";
 import { phoneHash } from "../utils/phone-hash.js";
 
+// UUID validation regex
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const router: Router = Router();
 
 router.use(requireAuth);
@@ -206,6 +209,12 @@ router.post("/get", async (req: Request, res: Response) => {
 
     if (typeof reportId !== "string") {
       res.status(400).json({ error: "reportId is required" });
+      return;
+    }
+
+    // S4-A3 fix: a malformed id made Postgres throw (uuid cast) -> 500.
+    if (!UUID_RE.test(reportId)) {
+      res.status(400).json({ error: "reportId must be a UUID" });
       return;
     }
 
