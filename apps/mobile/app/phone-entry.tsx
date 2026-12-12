@@ -4,6 +4,7 @@ import { COUNTRIES, type Country } from '@/constants/countries';
 import { Fonts } from '@/constants/typography';
 import { useKeyboardHeight } from '@/hooks/use-keyboard-height';
 import { requireLegalAccepted } from '@/lib/legal-acceptance';
+import { checkSimMatches, simCheckMessage } from '@/lib/sim-check';
 import { Ionicons } from '@expo/vector-icons';
 import {
   AsYouType,
@@ -203,10 +204,18 @@ export default function PhoneEntryScreen() {
     setIsLoading(true);
 
     try {
+      // OTPmethod: the number must belong to the SIM in THIS phone before we
+      // ask the backend for a code. Fail closed on mismatch / unreadable SIM.
+      const sim = await checkSimMatches(e164);
+      if (!sim.ok) {
+        Alert.alert('Check this phone', simCheckMessage(sim, phone));
+        return;
+      }
+
       // S4-C2: legal acceptance must be on the server BEFORE verify/start.
       await onboardingApi.acceptLegal(e164);
       router.push({
-        pathname: '/verify-number',
+        pathname: '/otp-verify',
         params: { phoneNumber: e164, displayPhone: phone },
       });
     } catch (err) {

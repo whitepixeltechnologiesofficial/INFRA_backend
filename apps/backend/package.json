@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "tsx src/verification/reverse-sms.test.ts && tsx src/db/pool-guard.test.ts && tsx src/routes/relay-limits.test.ts && tsx src/routes/otp-verify-response.test.ts && tsx src/auth/post-remediation.test.ts && tsx src/utils/phone-hash.test.ts && tsx src/routes/contacts.test.ts && tsx src/routes/admin-reports.test.ts",
+    "test": "tsx src/verification/reverse-sms.test.ts && tsx src/verification/device-otp.test.ts && tsx src/db/pool-guard.test.ts && tsx src/routes/relay-limits.test.ts && tsx src/routes/otp-verify-response.test.ts && tsx src/auth/post-remediation.test.ts && tsx src/utils/phone-hash.test.ts && tsx src/routes/contacts.test.ts && tsx src/routes/admin-reports.test.ts",
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",

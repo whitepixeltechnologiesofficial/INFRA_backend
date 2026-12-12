@@ -1,0 +1,7 @@
+{
+  "name": "sim-number",
+  "version": "0.1.0",
+  "description": "Local Expo module: read the device SIM state and line number (Android).",
+  "main": "index.ts",
+  "private": true
+}

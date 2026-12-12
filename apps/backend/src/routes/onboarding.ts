@@ -5,6 +5,10 @@
  * "SEALINE VERIFY <code>" to our gateway number). The old OTP send/verify
  * routes and the Twilio sender are removed.
  *
+ * OTPmethod (new, opt-in): POST /otp/start and POST /otp/confirm implement a
+ * device-derived 6-digit code with no SMS and no manual typing. Reverse-SMS
+ * routes stay in place; the app chooses which flow to use.
+ *
  * Security hardening applied:
  *   - Verify code stored only as HMAC (raw code never stored or logged)
  *   - Sender number must equal the typed number (checked in the webhook)
@@ -17,7 +21,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
-import { eq, and, isNull, lt, desc } from "drizzle-orm";
+import { eq, and, isNull, lt, desc, sql } from "drizzle-orm";
 import {
   recordLegalAcceptance,
   requireLegalAcceptance,
@@ -35,6 +39,7 @@ import { sessions } from "../db/sessions-schema.js";
 import { users } from "../db/users-schema.js";
 import { devices } from "../db/devices-schema.js";
 import { phoneVerifications } from "../db/phone-verifications-schema.js";
+import { deviceOtpVerifications } from "../db/device-otp-verifications-schema.js";
 import { contactHashes } from "../db/contact-hashes-schema.js";
 import { pushForceLogout } from "../ws/socket-registry.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -54,6 +59,18 @@ import {
   hexEqual,
   verifyCodeSecret,
 } from "../verification/reverse-sms.js";
+import {
+  DEVICE_OTP_LOCKOUT_MS,
+  DEVICE_OTP_MAX_ATTEMPTS,
+  DEVICE_OTP_RESEND_COOLDOWN_MS,
+  DEVICE_OTP_TTL_MS,
+  deriveDeviceOtp,
+  deviceOtpSecret,
+  generateChallenge,
+  hashDeviceOtp,
+  hexEqual as deviceOtpHashesEqual,
+  isValidDeviceOtp,
+} from "../verification/device-otp.js";
 
 
 const router: Router = Router();
@@ -522,6 +539,324 @@ router.post(
       );
     } catch {
       console.error("POST /verify/check error");
+      res.status(500).json({ error: "Internal server error" });
+    }
+  },
+);
+
+// ──────────────────────────────────────────────────
+// POST /onboarding/otp/start              (OTPmethod)
+//
+// Body:  { phoneNumber: string, platform: "android" | "ios" }
+// 200:   { verificationId, challenge, expiresInSeconds }
+// 400:   INVALID_PHONE | INVALID_PLATFORM
+// 429:   LOCKED_OUT | RESEND_COOLDOWN_ACTIVE (with secondsRemaining)
+// 503:   OTP_UNAVAILABLE (OTP_HMAC_SECRET not configured)
+//
+// The app derives the 6-digit code from `challenge` + phoneNumber and sends
+// it back to /otp/confirm. The code itself never travels in this response.
+// ──────────────────────────────────────────────────
+router.post(
+  "/otp/start",
+  withNormalizedPhone,
+  rateLimit({
+    maxRequests: 3,
+    windowMs: 60_000,
+    keyFn: normalizedPhoneKey("otp-start"),
+    message: "Too many verification requests. Please wait before retrying.",
+  }),
+  rateLimit({
+    maxRequests: 10,
+    windowMs: 60_000,
+    keyFn: callerIpKey("otp-start"),
+    message: "Too many verification requests from this network. Please wait before retrying.",
+  }),
+  async (req: Request, res: Response) => {
+    try {
+      const phoneNumber = (res.locals as { normalizedPhone?: string }).normalizedPhone as string;
+      const { platform } = req.body as { platform?: unknown };
+
+      if (platform !== "android" && platform !== "ios") {
+        res.status(400).json({ error: "INVALID_PLATFORM" });
+        return;
+      }
+
+      let secret: string;
+      try {
+        secret = deviceOtpSecret();
+      } catch {
+        console.error("POST /otp/start: OTP_HMAC_SECRET is not set or too short");
+        res.status(503).json({ error: "OTP_UNAVAILABLE" });
+        return;
+      }
+
+      // Legal gate first — same rule the other onboarding routes use.
+      try {
+        await requireLegalAcceptance(phoneNumber);
+      } catch (err) {
+        if (err instanceof LegalAcceptanceRequiredError) {
+          res.status(err.statusCode).json({ error: err.code });
+          return;
+        }
+        throw err;
+      }
+
+      const db = getDb();
+      const now = new Date();
+
+      // Housekeeping: rows expired more than an hour ago are useless.
+      await db
+        .delete(deviceOtpVerifications)
+        .where(lt(deviceOtpVerifications.expiresAt, new Date(now.getTime() - 60 * 60_000)));
+
+      const [latest] = await db
+        .select({
+          status: deviceOtpVerifications.status,
+          createdAt: deviceOtpVerifications.createdAt,
+          lockedUntil: deviceOtpVerifications.lockedUntil,
+        })
+        .from(deviceOtpVerifications)
+        .where(eq(deviceOtpVerifications.phoneNumber, phoneNumber))
+        .orderBy(desc(deviceOtpVerifications.createdAt))
+        .limit(1);
+
+      // LOGIN-3.6 rule kept: a locked number cannot start again until the lock ends.
+      if (latest?.lockedUntil && now < latest.lockedUntil) {
+        res.status(429).json({
+          error: "LOCKED_OUT",
+          secondsRemaining: Math.ceil((latest.lockedUntil.getTime() - now.getTime()) / 1000),
+        });
+        return;
+      }
+
+      // Resend cooldown: 30 s between two starts for the same number.
+      if (latest && latest.status === "pending") {
+        const elapsed = now.getTime() - latest.createdAt.getTime();
+        if (elapsed < DEVICE_OTP_RESEND_COOLDOWN_MS) {
+          res.status(429).json({
+            error: "RESEND_COOLDOWN_ACTIVE",
+            secondsRemaining: Math.ceil((DEVICE_OTP_RESEND_COOLDOWN_MS - elapsed) / 1000),
+          });
+          return;
+        }
+      }
+
+      const challenge = generateChallenge();
+      const codeHash = hashDeviceOtp(deriveDeviceOtp(challenge, phoneNumber), secret);
+      const expiresAt = new Date(now.getTime() + DEVICE_OTP_TTL_MS);
+      const verificationId = randomUUID();
+
+      // Only the newest attempt for a number is valid: remove older rows, insert the new one.
+      await db.transaction(async (tx) => {
+        await tx
+          .delete(deviceOtpVerifications)
+          .where(eq(deviceOtpVerifications.phoneNumber, phoneNumber));
+        await tx.insert(deviceOtpVerifications).values({
+          id: verificationId,
+          phoneNumber,
+          codeHash,
+          platform,
+          status: "pending",
+          createdAt: now,
+          expiresAt,
+        });
+      });
+
+      res.json({
+        verificationId,
+        challenge,
+        expiresInSeconds: Math.floor(DEVICE_OTP_TTL_MS / 1000),
+      });
+    } catch {
+      console.error("POST /otp/start error");
+      res.status(500).json({ error: "Internal server error" });
+    }
+  },
+);
+
+// ──────────────────────────────────────────────────
+// POST /onboarding/otp/confirm            (OTPmethod)
+//
+// Body:  { verificationId: string, otp: "123456" }
+// 200:   { status: "success", routing, accessToken, refreshToken, userId,
+//          sessionId, deviceId }                         — same shape as the old OTP success
+// 400:   INVALID_OTP (with attemptsRemaining)
+// 404:   NO_ACTIVE_VERIFICATION
+// 410:   VERIFICATION_EXPIRED
+// 429:   LOCKED_OUT (with secondsRemaining)
+// ──────────────────────────────────────────────────
+router.post(
+  "/otp/confirm",
+  rateLimit({
+    maxRequests: 10,
+    windowMs: 60_000,
+    keyFn: (req) => {
+      const id = (req.body as { verificationId?: unknown } | null)?.verificationId;
+      return `otp-confirm:${typeof id === "string" ? id : "none"}`;
+    },
+    message: "Too many attempts. Please wait before retrying.",
+  }),
+  rateLimit({
+    maxRequests: 30,
+    windowMs: 60_000,
+    keyFn: callerIpKey("otp-confirm"),
+    message: "Too many attempts from this network. Please wait before retrying.",
+  }),
+  async (req: Request, res: Response) => {
+    try {
+      const { verificationId, otp } = req.body as {
+        verificationId?: unknown;
+        otp?: unknown;
+      };
+
+      if (typeof verificationId !== "string" || !UUID_RE.test(verificationId)) {
+        res.status(400).json({ error: "verificationId is required" });
+        return;
+      }
+      if (!isValidDeviceOtp(otp)) {
+        res.status(400).json({ error: "INVALID_OTP" });
+        return;
+      }
+
+      let secret: string;
+      try {
+        secret = deviceOtpSecret();
+      } catch {
+        console.error("POST /otp/confirm: OTP_HMAC_SECRET is not set or too short");
+        res.status(503).json({ error: "OTP_UNAVAILABLE" });
+        return;
+      }
+
+      const db = getDb();
+      const now = new Date();
+
+      const [row] = await db
+        .select()
+        .from(deviceOtpVerifications)
+        .where(eq(deviceOtpVerifications.id, verificationId))
+        .limit(1);
+
+      // Same answer for "no such row" and "already used" — nothing to learn.
+      if (!row || row.status === "consumed") {
+        res.status(404).json({ error: "NO_ACTIVE_VERIFICATION" });
+        return;
+      }
+
+      if (row.status === "failed") {
+        const secondsRemaining =
+          row.lockedUntil && now < row.lockedUntil
+            ? Math.ceil((row.lockedUntil.getTime() - now.getTime()) / 1000)
+            : 0;
+        res.status(429).json({ error: "LOCKED_OUT", secondsRemaining });
+        return;
+      }
+
+      if (row.lockedUntil && now < row.lockedUntil) {
+        res.status(429).json({
+          error: "LOCKED_OUT",
+          secondsRemaining: Math.ceil((row.lockedUntil.getTime() - now.getTime()) / 1000),
+        });
+        return;
+      }
+
+      if (row.status === "expired" || (row.status === "pending" && now > row.expiresAt)) {
+        if (row.status === "pending") {
+          await db
+            .update(deviceOtpVerifications)
+            .set({ status: "expired" })
+            .where(
+              and(
+                eq(deviceOtpVerifications.id, row.id),
+                eq(deviceOtpVerifications.status, "pending"),
+              ),
+            );
+        }
+        res.status(410).json({ error: "VERIFICATION_EXPIRED" });
+        return;
+      }
+
+      const submittedHash = hashDeviceOtp(otp, secret);
+      if (!deviceOtpHashesEqual(submittedHash, row.codeHash)) {
+        // Atomic +1 so parallel guesses cannot both see the old count.
+        const [updated] = await db
+          .update(deviceOtpVerifications)
+          .set({ attempts: sql`${deviceOtpVerifications.attempts} + 1` })
+          .where(
+            and(
+              eq(deviceOtpVerifications.id, row.id),
+              eq(deviceOtpVerifications.status, "pending"),
+            ),
+          )
+          .returning({ attempts: deviceOtpVerifications.attempts });
+
+        const attempts = updated?.attempts ?? row.attempts + 1;
+        if (attempts >= DEVICE_OTP_MAX_ATTEMPTS) {
+          const lockedUntil = new Date(now.getTime() + DEVICE_OTP_LOCKOUT_MS);
+          await db
+            .update(deviceOtpVerifications)
+            .set({ status: "failed", lockedUntil })
+            .where(
+              and(
+                eq(deviceOtpVerifications.id, row.id),
+                eq(deviceOtpVerifications.status, "pending"),
+              ),
+            );
+          res.status(429).json({
+            error: "LOCKED_OUT",
+            secondsRemaining: Math.ceil(DEVICE_OTP_LOCKOUT_MS / 1000),
+          });
+          return;
+        }
+
+        res.status(400).json({
+          error: "INVALID_OTP",
+          attemptsRemaining: DEVICE_OTP_MAX_ATTEMPTS - attempts,
+        });
+        return;
+      }
+
+      // Correct code: claim it exactly once (two parallel confirms -> one winner).
+      const claimed = await db
+        .update(deviceOtpVerifications)
+        .set({ status: "verified", verifiedAt: now })
+        .where(
+          and(
+            eq(deviceOtpVerifications.id, row.id),
+            eq(deviceOtpVerifications.status, "pending"),
+          ),
+        )
+        .returning({ id: deviceOtpVerifications.id });
+
+      if (claimed.length === 0) {
+        res.status(404).json({ error: "NO_ACTIVE_VERIFICATION" });
+        return;
+      }
+
+      const deviceId = randomUUID();
+      const result = await executeHandoffTransaction({
+        userId: "",
+        deviceId,
+        phoneNumber: row.phoneNumber,
+        platform: row.platform === "ios" ? "ios" : "android",
+      });
+
+      // The verification is finished — do not keep the number/code hash around.
+      await db
+        .delete(deviceOtpVerifications)
+        .where(eq(deviceOtpVerifications.id, row.id));
+
+      res.json(
+        buildOtpVerifySuccessResponse({
+          routing: result.routing!,
+          accessToken: result.accessToken,
+          refreshToken: result.refreshToken,
+          userId: result.userId,
+          sessionId: result.sessionId,
+          deviceId,
+        }),
+      );
+    } catch {
+      console.error("POST /otp/confirm error");
       res.status(500).json({ error: "Internal server error" });
     }
   },

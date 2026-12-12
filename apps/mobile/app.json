@@ -20,6 +20,7 @@
       },
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
+      "permissions": ["READ_PHONE_STATE", "READ_PHONE_NUMBERS"],
       "package": "com.anonymous.sealinemobile"
     },
     "web": {
