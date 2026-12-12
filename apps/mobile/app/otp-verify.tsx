@@ -39,7 +39,7 @@ type Stage =
   | { kind: 'starting' }
   | { kind: 'confirming' }
   | { kind: 'success' }
-  | { kind: 'error'; message: string; canRetry: boolean };
+  | { kind: 'error'; message: string; canRetry: boolean; smsFallback?: boolean };
 
 type ApiLikeError = {
   status?: number;
@@ -123,8 +123,12 @@ export default function OtpVerifyScreen() {
         setStage({
           kind: 'error',
           message: simCheckMessage(sim, displayPhone),
-          // Retry helps for permission/no-SIM; a readable mismatch needs a different SIM.
-          canRetry: sim.reason !== 'mismatch',
+          // Retry only helps when the user can grant permission or insert a SIM.
+          canRetry: sim.reason === 'permission_denied' || sim.reason === 'no_sim',
+          smsFallback:
+            sim.reason === 'unverified_client' ||
+            sim.reason === 'number_unreadable' ||
+            sim.reason === 'permission_denied',
         });
         return;
       }
@@ -318,6 +322,21 @@ export default function OtpVerifyScreen() {
                   {retryAfter > 0 ? `Try again in ${retryAfter}s` : 'Try again'}
                 </Text>
               </Pressable>
+
+              {stage.smsFallback && (
+                <Pressable
+                  style={({ pressed }) => [styles.btn, pressed && styles.btnPressed]}
+                  onPress={() =>
+                    router.replace({
+                      pathname: '/verify-number',
+                      params: { phoneNumber, displayPhone },
+                    })
+                  }
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.btnText}>Verify with SMS</Text>
+                </Pressable>
+              )}
 
               <Pressable onPress={() => router.replace('/phone-entry')} hitSlop={8}>
                 <Text style={styles.changeNumber}>Use a different number</Text>

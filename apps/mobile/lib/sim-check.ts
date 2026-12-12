@@ -2,20 +2,20 @@
 //
 // OTPmethod — confirm the number the user typed belongs to a SIM in THIS phone.
 //
-// Order on purpose:
-//   1. ask for Phone permission (with a rationale the user can understand)
-//   2. read every active SIM (dual-SIM/eSIM aware)
-//   3. compare only when the OS actually exposes a number
+// Two very different environments:
 //
-// The OS frequently returns no line1Number at all (carriers do not store the
-// MSISDN, and iOS has no API). In that case we DO NOT block: the flow goes on
-// and the one-time code is generated. Only a real "no SIM" or a readable
-// mismatch stops sign-in.
+//   installed app (dev/release build)
+//     The local native module reads every active subscription and compares
+//     line1Number with the typed number. If Android exposes no number, we do
+//     NOT let the login through; the caller offers the reverse-SMS fallback.
 //
-// The native reader is the local module in apps/mobile/modules/sim-number.
-// Expo Go cannot load custom native modules, so there we ask for the Phone
-// permission and read the carrier through expo-cellular; the number itself is
-// not exposed to Expo Go at all.
+//   Expo Go
+//     Expo Go cannot load the local module and exposes no API for line1Number.
+//     expo-cellular can tell us the carrier, but a carrier does NOT prove the
+//     typed number. So Expo Go always fails closed here and the caller sends
+//     the user to reverse SMS (one tap) instead.
+//
+// A readable number that differs from the typed number is always a hard stop.
 
 import * as Cellular from 'expo-cellular';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
@@ -35,12 +35,21 @@ type SimInfo = {
   hasReadState?: boolean;
 };
 
+export type SimCheckFailureReason =
+  | 'permission_denied'
+  | 'no_sim'
+  | 'mismatch'
+  | 'unverified_client'
+  | 'number_unreadable';
+
 export type SimCheckResult =
-  | { ok: true; deviceNumber: string | null; numberUnreadable?: boolean }
+  | { ok: true; deviceNumber: string }
   | {
       ok: false;
-      reason: 'permission_denied' | 'no_sim' | 'mismatch';
+      reason: SimCheckFailureReason;
       deviceNumber?: string;
+      /** Carrier seen by expo-cellular (Expo Go only), for the error copy. */
+      carrier?: string;
     };
 
 const RATIONALE = {
@@ -128,59 +137,42 @@ function mask(number: string | null | undefined): string | null {
 }
 
 /**
- * Expo Go path: no custom native module, and no API that returns line1Number.
- * Ask for the Phone permission (the system dialog the user expects), then read
- * the carrier as a best-effort SIM presence check. A null carrier is not a
- * failure: airplane mode and some OEMs hide it while the SIM is still inserted.
+ * Expo Go path. expo-cellular can read the carrier, but not the SIM's phone
+ * number, so it can never prove the typed number. Fail closed and hand the
+ * user to reverse SMS.
  */
 async function checkWithCellular(enteredE164: string): Promise<SimCheckResult> {
+  let carrier: string | undefined;
   try {
     const permission = await Cellular.requestPermissionsAsync();
-    if (!permission.granted) {
-      // Expo Go is a shared container and its manifest is not ours. If Android
-      // refuses the phone-state permission there, do not trap the tester; the
-      // installed dev build still enforces the real check.
-      if (APP_LABEL === 'Expo Go') {
-        if (__DEV__) console.log('[sim] expo-go permission not granted — continuing');
-        return { ok: true, deviceNumber: null, numberUnreadable: true };
-      }
-      return { ok: false, reason: 'permission_denied' };
+    if (permission.granted) {
+      carrier = (await Cellular.getCarrierNameAsync().catch(() => null)) ?? undefined;
     }
-
-    const [carrier, iso, mcc] = await Promise.all([
-      Cellular.getCarrierNameAsync().catch(() => null),
-      Cellular.getIsoCountryCodeAsync().catch(() => null),
-      Cellular.getMobileCountryCodeAsync().catch(() => null),
-    ]);
-
-    if (__DEV__) {
-      console.log('[sim] expo-go', {
-        carrier,
-        iso,
-        mcc,
-        expectedCountry: parsePhoneNumberFromString(enteredE164)?.country ?? null,
-      });
-    }
-
-    return { ok: true, deviceNumber: null, numberUnreadable: true };
   } catch {
-    return { ok: true, deviceNumber: null, numberUnreadable: true };
+    // expo-cellular unavailable — still fail closed, just without a carrier.
   }
+
+  if (__DEV__) {
+    console.log('[sim] expo-go cannot verify the SIM number', {
+      carrier,
+      expectedCountry: parsePhoneNumberFromString(enteredE164)?.country ?? null,
+    });
+  }
+
+  return { ok: false, reason: 'unverified_client', carrier };
 }
 
 export async function checkSimMatches(enteredE164: string): Promise<SimCheckResult> {
-  // No SIM API on iOS — do not dead-end the app there.
+  // No SIM API on iOS — reverse SMS is the only proof there.
   if (Platform.OS !== 'android') {
-    return { ok: true, deviceNumber: null, numberUnreadable: true };
+    return { ok: false, reason: 'unverified_client' };
   }
 
   let native: { getSimInfo(): SimInfo };
   try {
     native = requireNativeModule('SimNumber') as { getSimInfo(): SimInfo };
   } catch {
-    // Expo Go / build without the local module: still ask for the permission
-    // and do the carrier check expo-cellular can provide.
-    if (__DEV__) console.log('[sim] native module missing — using expo-cellular');
+    // Expo Go / build without the local module.
     return checkWithCellular(enteredE164);
   }
 
@@ -192,7 +184,7 @@ export async function checkSimMatches(enteredE164: string): Promise<SimCheckResu
   try {
     info = native.getSimInfo();
   } catch {
-    return { ok: true, deviceNumber: null, numberUnreadable: true };
+    return { ok: false, reason: 'number_unreadable' };
   }
 
   if (__DEV__) {
@@ -216,9 +208,9 @@ export async function checkSimMatches(enteredE164: string): Promise<SimCheckResu
     ),
   );
 
-  // SIM is there but the OS did not give us a number: continue.
+  // SIM is there but the OS did not give us a number: do not guess.
   if (rawNumbers.length === 0) {
-    return { ok: true, deviceNumber: null, numberUnreadable: true };
+    return { ok: false, reason: 'number_unreadable' };
   }
 
   const normalized = unique(
@@ -228,7 +220,7 @@ export async function checkSimMatches(enteredE164: string): Promise<SimCheckResu
   );
 
   if (normalized.length === 0) {
-    return { ok: true, deviceNumber: null, numberUnreadable: true };
+    return { ok: false, reason: 'number_unreadable' };
   }
 
   if (normalized.some((number) => sameNumber(number, enteredE164))) {
@@ -250,5 +242,11 @@ export function simCheckMessage(
       return 'No SIM found in this phone. Insert the SIM for this number and try again.';
     case 'mismatch':
       return `This number is not the SIM in this phone. Put the SIM for ${entered} in this phone, or sign in on the phone that has it.`;
+    case 'unverified_client':
+      return result.carrier
+        ? `Expo Go can see your ${result.carrier} SIM, but it cannot read the SIM’s phone number. Open the installed Sealine app, or verify with one SMS instead.`
+        : 'Expo Go cannot read this phone’s SIM number. Open the installed Sealine app, or verify with one SMS instead.';
+    case 'number_unreadable':
+      return 'Android did not expose this SIM’s phone number, so we cannot confirm it. Verify with one SMS instead.';
   }
 }

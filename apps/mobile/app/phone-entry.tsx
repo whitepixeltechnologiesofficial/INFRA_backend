@@ -188,6 +188,23 @@ export default function PhoneEntryScreen() {
     setPhone(new AsYouType(selected.iso as CountryCode).input(d));
   };
 
+  // If the device cannot prove the SIM number, the existing reverse-SMS flow
+  // is the real ownership check. Legal acceptance is required before /verify/start.
+  const startSmsFallback = useCallback(
+    async (e164: string) => {
+      try {
+        await onboardingApi.acceptLegal(e164);
+        router.push({
+          pathname: '/verify-number',
+          params: { phoneNumber: e164, displayPhone: phone },
+        });
+      } catch {
+        Alert.alert('Error', 'Could not start SMS verification. Please try again.');
+      }
+    },
+    [phone],
+  );
+
   const handleContinue = async () => {
     if (!valid) {
       return;
@@ -208,7 +225,25 @@ export default function PhoneEntryScreen() {
       // ask the backend for a code. Fail closed on mismatch / unreadable SIM.
       const sim = await checkSimMatches(e164);
       if (!sim.ok) {
-        Alert.alert('Check this phone', simCheckMessage(sim, phone));
+        const message = simCheckMessage(sim, phone);
+        const canFallBackToSms =
+          sim.reason === 'unverified_client' ||
+          sim.reason === 'number_unreadable' ||
+          sim.reason === 'permission_denied';
+
+        if (canFallBackToSms) {
+          Alert.alert('Can’t confirm this SIM', message, [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Verify with SMS',
+              onPress: () => {
+                void startSmsFallback(e164);
+              },
+            },
+          ]);
+        } else {
+          Alert.alert('Check this phone', message);
+        }
         return;
       }
 
