@@ -249,7 +249,7 @@ export default function PhoneEntryScreen() {
       <View style={styles.body}>
         <View style={styles.header}>
           <Text style={styles.title}>What&apos;s your number?</Text>
-                    <Text style={styles.sub}>Next, you&apos;ll send one SMS from this phone to verify it&apos;s you.</Text>
+                    <Text style={styles.sub}>Next, we&apos;ll check this phone&apos;s SIM and create your one-time code. No SMS is sent.</Text>
         </View>
 
         <View style={styles.middle}>

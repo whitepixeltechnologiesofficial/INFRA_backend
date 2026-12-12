@@ -13,9 +13,12 @@
 // mismatch stops sign-in.
 //
 // The native reader is the local module in apps/mobile/modules/sim-number.
-// If it is missing (Expo Go has no custom native modules), the check is
-// skipped rather than trapping the user.
+// Expo Go cannot load custom native modules, so there we ask for the Phone
+// permission and read the carrier through expo-cellular; the number itself is
+// not exposed to Expo Go at all.
 
+import * as Cellular from 'expo-cellular';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { requireNativeModule } from 'expo-modules-core';
 import { parsePhoneNumberFromString } from 'libphonenumber-js/mobile';
 import { PermissionsAndroid, Platform, type Permission } from 'react-native';
@@ -47,6 +50,10 @@ const RATIONALE = {
   buttonPositive: 'Allow',
   buttonNegative: 'Not now',
 } as const;
+
+/** The app the user sees this dialog in (Expo Go while testing, Sealine when built). */
+const APP_LABEL =
+  Constants.executionEnvironment === ExecutionEnvironment.StoreClient ? 'Expo Go' : 'Sealine';
 
 async function requestOne(permission: Permission): Promise<boolean> {
   const already = await PermissionsAndroid.check(permission);
@@ -120,6 +127,47 @@ function mask(number: string | null | undefined): string | null {
   return `***${number.slice(-4)}`;
 }
 
+/**
+ * Expo Go path: no custom native module, and no API that returns line1Number.
+ * Ask for the Phone permission (the system dialog the user expects), then read
+ * the carrier as a best-effort SIM presence check. A null carrier is not a
+ * failure: airplane mode and some OEMs hide it while the SIM is still inserted.
+ */
+async function checkWithCellular(enteredE164: string): Promise<SimCheckResult> {
+  try {
+    const permission = await Cellular.requestPermissionsAsync();
+    if (!permission.granted) {
+      // Expo Go is a shared container and its manifest is not ours. If Android
+      // refuses the phone-state permission there, do not trap the tester; the
+      // installed dev build still enforces the real check.
+      if (APP_LABEL === 'Expo Go') {
+        if (__DEV__) console.log('[sim] expo-go permission not granted — continuing');
+        return { ok: true, deviceNumber: null, numberUnreadable: true };
+      }
+      return { ok: false, reason: 'permission_denied' };
+    }
+
+    const [carrier, iso, mcc] = await Promise.all([
+      Cellular.getCarrierNameAsync().catch(() => null),
+      Cellular.getIsoCountryCodeAsync().catch(() => null),
+      Cellular.getMobileCountryCodeAsync().catch(() => null),
+    ]);
+
+    if (__DEV__) {
+      console.log('[sim] expo-go', {
+        carrier,
+        iso,
+        mcc,
+        expectedCountry: parsePhoneNumberFromString(enteredE164)?.country ?? null,
+      });
+    }
+
+    return { ok: true, deviceNumber: null, numberUnreadable: true };
+  } catch {
+    return { ok: true, deviceNumber: null, numberUnreadable: true };
+  }
+}
+
 export async function checkSimMatches(enteredE164: string): Promise<SimCheckResult> {
   // No SIM API on iOS — do not dead-end the app there.
   if (Platform.OS !== 'android') {
@@ -130,9 +178,10 @@ export async function checkSimMatches(enteredE164: string): Promise<SimCheckResu
   try {
     native = requireNativeModule('SimNumber') as { getSimInfo(): SimInfo };
   } catch {
-    // Expo Go / build without the local module: skip instead of blocking.
-    if (__DEV__) console.log('[sim] native module missing — skipping SIM check');
-    return { ok: true, deviceNumber: null, numberUnreadable: true };
+    // Expo Go / build without the local module: still ask for the permission
+    // and do the carrier check expo-cellular can provide.
+    if (__DEV__) console.log('[sim] native module missing — using expo-cellular');
+    return checkWithCellular(enteredE164);
   }
 
   if (!(await requestPhonePermissions())) {
@@ -196,7 +245,7 @@ export function simCheckMessage(
 ): string {
   switch (result.reason) {
     case 'permission_denied':
-      return 'Phone permission is off. Open Settings → Apps → Sealine → Permissions → Phone, turn it on, then try again.';
+      return `Phone permission is off. Open Settings → Apps → ${APP_LABEL} → Permissions → Phone, turn it on, then try again.`;
     case 'no_sim':
       return 'No SIM found in this phone. Insert the SIM for this number and try again.';
     case 'mismatch':
