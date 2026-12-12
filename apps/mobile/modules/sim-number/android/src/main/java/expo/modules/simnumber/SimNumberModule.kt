@@ -23,10 +23,14 @@ import expo.modules.kotlin.modules.ModuleDefinition
  *   hasReadState    READ_PHONE_STATE granted
  *   hasReadNumbers  READ_PHONE_NUMBERS granted
  *
- * Reading line1Number is deprecated on Android and carriers often do not
- * store the MSISDN. The JS layer therefore treats "SIM present but number
- * unreadable" as a pass, and only blocks a readable mismatch or a real
- * "no SIM" answer.
+ * Reading the number is deprecated on Android and carriers often do not
+ * store the MSISDN. The JS layer fails closed when the SIM is present but no
+ * number can be read, and offers reverse SMS instead of letting the login
+ * through. It only allows a readable match, and blocks a readable mismatch.
+ *
+ * Android 13 (API 33) added SubscriptionManager.getPhoneNumber(subId), which
+ * is tried before the deprecated line1Number because it is more likely to be
+ * populated by carriers that provision the MSISDN.
  */
 class SimNumberModule : Module() {
   override fun definition() = ModuleDefinition {
@@ -69,6 +73,22 @@ class SimNumberModule : Module() {
         }
 
         if (hasReadNumbers || hasReadState) {
+          // API 33+: SubscriptionManager has an explicit per-subscription
+          // number API; it is more likely to be populated than line1Number.
+          if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            try {
+              subscriptions
+                ?.getPhoneNumber(sub.subscriptionId)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let(numbers::add)
+            } catch (_: SecurityException) {
+              // Fall through to line1Number.
+            } catch (_: Exception) {
+              // Some OEMs throw on this call even with permission.
+            }
+          }
+
           @Suppress("DEPRECATION")
           perSub?.line1Number?.trim()?.takeIf { it.isNotEmpty() }?.let(numbers::add)
         }

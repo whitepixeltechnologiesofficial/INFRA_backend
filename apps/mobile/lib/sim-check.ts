@@ -60,9 +60,11 @@ const RATIONALE = {
   buttonNegative: 'Not now',
 } as const;
 
-/** The app the user sees this dialog in (Expo Go while testing, Sealine when built). */
+/** The app the user sees this dialog in (Expo Go while testing, the built app otherwise). */
 const APP_LABEL =
-  Constants.executionEnvironment === ExecutionEnvironment.StoreClient ? 'Expo Go' : 'Sealine';
+  Constants.executionEnvironment === ExecutionEnvironment.StoreClient
+    ? 'Expo Go'
+    : (Constants.expoConfig?.name ?? 'Sealine');
 
 async function requestOne(permission: Permission): Promise<boolean> {
   const already = await PermissionsAndroid.check(permission);
