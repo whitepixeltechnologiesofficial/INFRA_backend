@@ -61,18 +61,8 @@ export function useForceLogout(
         const currentDeviceId = await SecureStore.getItemAsync('deviceId');
         if (currentDeviceId !== deviceId) return;
 
-<<<<<<< HEAD
-        await SecureStore.deleteItemAsync('userId');
-        await SecureStore.deleteItemAsync('deviceId');
-        await SecureStore.deleteItemAsync('accessToken');
-        await SecureStore.deleteItemAsync('refreshToken');
-
-        router.replace('/');
-        Alert.alert(FORCE_LOGOUT_ALERT.title, FORCE_LOGOUT_ALERT.message);
-=======
         // Silent: no Alert, no message. AuthGate sends the phone to splash.
         await onForceLogoutRef.current();
->>>>>>> d2021bd8b2629fb1b947e6a1a0aba0a866cf7058
       });
 
       socket.on('connect_error', (err) => {
