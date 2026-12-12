@@ -123,7 +123,8 @@ export default function OtpVerifyScreen() {
         setStage({
           kind: 'error',
           message: simCheckMessage(sim, displayPhone),
-          canRetry: sim.reason !== 'unsupported' && sim.reason !== 'mismatch',
+          // Retry helps for permission/no-SIM; a readable mismatch needs a different SIM.
+          canRetry: sim.reason !== 'mismatch',
         });
         return;
       }

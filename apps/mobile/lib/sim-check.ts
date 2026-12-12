@@ -2,45 +2,99 @@
 //
 // OTPmethod — confirm the number the user typed belongs to a SIM in THIS phone.
 //
-// Android only: iOS exposes no API for the SIM's own number. The native side is
-// the local Expo module in apps/mobile/modules/sim-number. If it is missing
-// (e.g. running in Expo Go, which has no custom native modules), the check
-// fails closed with a clear reason instead of crashing.
+// Order on purpose:
+//   1. ask for Phone permission (with a rationale the user can understand)
+//   2. read every active SIM (dual-SIM/eSIM aware)
+//   3. compare only when the OS actually exposes a number
 //
-// Product decision (card OTPmethod): a mismatch or an unreadable number BLOCKS
-// sign-in. Carriers often do not store line1Number, so users on such SIMs will
-// see the "can't read this SIM's number" message. That is deliberate.
+// The OS frequently returns no line1Number at all (carriers do not store the
+// MSISDN, and iOS has no API). In that case we DO NOT block: the flow goes on
+// and the one-time code is generated. Only a real "no SIM" or a readable
+// mismatch stops sign-in.
+//
+// The native reader is the local module in apps/mobile/modules/sim-number.
+// If it is missing (Expo Go has no custom native modules), the check is
+// skipped rather than trapping the user.
 
 import { requireNativeModule } from 'expo-modules-core';
 import { parsePhoneNumberFromString } from 'libphonenumber-js/mobile';
 import { PermissionsAndroid, Platform, type Permission } from 'react-native';
 
-/** TelephonyManager.SIM_STATE_READY */
-export const SIM_STATE_READY = 5;
-
 type SimInfo = {
-  phoneNumber: string | null;
-  simState: number;
-  carrierName: string;
-  hasReadNumbers: boolean;
-  hasReadState: boolean;
+  phoneNumber?: string | null;
+  phoneNumbers?: string[];
+  simState?: number;
+  simStates?: number[];
+  simPresent?: boolean;
+  simCount?: number;
+  carrierName?: string;
+  hasReadNumbers?: boolean;
+  hasReadState?: boolean;
 };
 
 export type SimCheckResult =
-  | { ok: true; deviceNumber: string }
+  | { ok: true; deviceNumber: string | null; numberUnreadable?: boolean }
   | {
       ok: false;
-      reason: 'unsupported' | 'permission_denied' | 'no_sim' | 'unavailable' | 'mismatch';
+      reason: 'permission_denied' | 'no_sim' | 'mismatch';
       deviceNumber?: string;
     };
 
-/** Normalize a raw SIM number the same way the backend normalizes E.164. */
+const RATIONALE = {
+  title: 'Allow phone access',
+  message:
+    'Sealine checks this phone’s SIM so your one-time code is created on this device. No SMS is sent.',
+  buttonPositive: 'Allow',
+  buttonNegative: 'Not now',
+} as const;
+
+async function requestOne(permission: Permission): Promise<boolean> {
+  const already = await PermissionsAndroid.check(permission);
+  if (already) return true;
+  const status = await PermissionsAndroid.request(permission, RATIONALE);
+  return status === PermissionsAndroid.RESULTS.GRANTED;
+}
+
+async function requestPhonePermissions(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  try {
+    // READ_PHONE_STATE is the one that gives us SIM slots + states.
+    if (!(await requestOne(PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE))) {
+      return false;
+    }
+    // READ_PHONE_NUMBERS is the number itself. If the user says no, keep going:
+    // some Android versions still expose line1Number through READ_PHONE_STATE.
+    try {
+      await requestOne(PermissionsAndroid.PERMISSIONS.READ_PHONE_NUMBERS);
+    } catch {
+      // Permission not declared / not supported — not fatal.
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Drop placeholders like "Unknown", "", "0000000000". */
+function usableNumber(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /^unknown$/i.test(trimmed)) return null;
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 6 || /^0+$/.test(digits)) return null;
+  return trimmed;
+}
+
+/** Normalize a raw SIM number to E.164 using the typed number's country. */
 function normalizeToE164(raw: string, likeE164: string): string | null {
+  const cleaned = raw.replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
+  if (!cleaned) return null;
+
   const like = parsePhoneNumberFromString(likeE164);
   const attempts: Array<() => ReturnType<typeof parsePhoneNumberFromString>> = [
-    () => parsePhoneNumberFromString(raw),
-    () => (like?.country ? parsePhoneNumberFromString(raw, like.country) : undefined),
-    () => (/^\d{8,15}$/.test(raw) ? parsePhoneNumberFromString(`+${raw}`) : undefined),
+    () => parsePhoneNumberFromString(cleaned),
+    () => (like?.country ? parsePhoneNumberFromString(cleaned, like.country) : undefined),
+    () => (/^\d{8,15}$/.test(cleaned) ? parsePhoneNumberFromString(`+${cleaned}`) : undefined),
   ];
 
   for (const attempt of attempts) {
@@ -50,40 +104,35 @@ function normalizeToE164(raw: string, likeE164: string): string | null {
   return null;
 }
 
-async function requestPhonePermissions(): Promise<boolean> {
-  if (Platform.OS !== 'android') return false;
+function sameNumber(a: string, b: string): boolean {
+  if (a === b) return true;
+  const pa = parsePhoneNumberFromString(a);
+  const pb = parsePhoneNumberFromString(b);
+  return !!pa && !!pb && pa.country === pb.country && pa.nationalNumber === pb.nationalNumber;
+}
 
-  const wanted: Permission[] = [PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE];
-  if (PermissionsAndroid.PERMISSIONS.READ_PHONE_NUMBERS) {
-    wanted.push(PermissionsAndroid.PERMISSIONS.READ_PHONE_NUMBERS);
-  }
+function unique(values: string[]): string[] {
+  return [...new Set(values)];
+}
 
-  try {
-    for (const permission of wanted) {
-      const already = await PermissionsAndroid.check(permission);
-      if (already) continue;
-      const status = await PermissionsAndroid.request(permission);
-      if (status !== PermissionsAndroid.RESULTS.GRANTED) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
+function mask(number: string | null | undefined): string | null {
+  if (!number) return null;
+  return `***${number.slice(-4)}`;
 }
 
 export async function checkSimMatches(enteredE164: string): Promise<SimCheckResult> {
+  // No SIM API on iOS — do not dead-end the app there.
   if (Platform.OS !== 'android') {
-    return { ok: false, reason: 'unsupported' };
+    return { ok: true, deviceNumber: null, numberUnreadable: true };
   }
 
-  // Resolve the native module first: in Expo Go it is absent, and asking for
-  // phone permissions there would only produce a misleading prompt.
   let native: { getSimInfo(): SimInfo };
   try {
     native = requireNativeModule('SimNumber') as { getSimInfo(): SimInfo };
   } catch {
-    // Expo Go, or a build that did not include the local module.
-    return { ok: false, reason: 'unavailable' };
+    // Expo Go / build without the local module: skip instead of blocking.
+    if (__DEV__) console.log('[sim] native module missing — skipping SIM check');
+    return { ok: true, deviceNumber: null, numberUnreadable: true };
   }
 
   if (!(await requestPhonePermissions())) {
@@ -94,40 +143,62 @@ export async function checkSimMatches(enteredE164: string): Promise<SimCheckResu
   try {
     info = native.getSimInfo();
   } catch {
-    return { ok: false, reason: 'unavailable' };
+    return { ok: true, deviceNumber: null, numberUnreadable: true };
   }
 
-  if (!info || info.simState !== SIM_STATE_READY) {
+  if (__DEV__) {
+    console.log('[sim] info', {
+      simPresent: info?.simPresent,
+      simCount: info?.simCount,
+      simState: info?.simState,
+      simStates: info?.simStates,
+      carrier: info?.carrierName,
+      numbers: (info?.phoneNumbers ?? []).map(mask),
+    });
+  }
+
+  if (info?.simPresent === false) {
     return { ok: false, reason: 'no_sim' };
   }
 
-  if (!info.phoneNumber) {
-    return { ok: false, reason: 'unavailable' };
+  const rawNumbers = unique(
+    [info?.phoneNumber, ...(info?.phoneNumbers ?? [])].filter(
+      (v): v is string => usableNumber(v) !== null,
+    ),
+  );
+
+  // SIM is there but the OS did not give us a number: continue.
+  if (rawNumbers.length === 0) {
+    return { ok: true, deviceNumber: null, numberUnreadable: true };
   }
 
-  const deviceNumber = normalizeToE164(info.phoneNumber, enteredE164);
-  if (!deviceNumber) {
-    return { ok: false, reason: 'unavailable' };
+  const normalized = unique(
+    rawNumbers
+      .map((raw) => normalizeToE164(raw, enteredE164))
+      .filter((v): v is string => v !== null),
+  );
+
+  if (normalized.length === 0) {
+    return { ok: true, deviceNumber: null, numberUnreadable: true };
   }
 
-  if (deviceNumber !== enteredE164) {
-    return { ok: false, reason: 'mismatch', deviceNumber };
+  if (normalized.some((number) => sameNumber(number, enteredE164))) {
+    return { ok: true, deviceNumber: enteredE164 };
   }
 
-  return { ok: true, deviceNumber };
+  return { ok: false, reason: 'mismatch', deviceNumber: normalized[0] };
 }
 
 /** User-facing copy for a failed SIM check. */
-export function simCheckMessage(result: Extract<SimCheckResult, { ok: false }>, entered: string): string {
+export function simCheckMessage(
+  result: Extract<SimCheckResult, { ok: false }>,
+  entered: string,
+): string {
   switch (result.reason) {
-    case 'unsupported':
-      return 'SIM verification is only available in the Android app. Please sign in on the phone that owns this number.';
     case 'permission_denied':
-      return 'Allow Phone permission so the app can confirm this number belongs to this phone.';
+      return 'Phone permission is off. Open Settings → Apps → Sealine → Permissions → Phone, turn it on, then try again.';
     case 'no_sim':
       return 'No SIM found in this phone. Insert the SIM for this number and try again.';
-    case 'unavailable':
-      return "We couldn't read this phone's SIM number. Make sure the SIM is inserted and Phone permission is allowed, then try again.";
     case 'mismatch':
       return `This number is not the SIM in this phone. Put the SIM for ${entered} in this phone, or sign in on the phone that has it.`;
   }
