@@ -19,7 +19,18 @@
 // the backend sends the message again on the next connect, and the store
 // ignores the duplicate. Messages queued while the phone was offline arrive
 // on the socket as soon as it connects.
+//
+// S4-C6 — the 4 status states (PRD §5.5):
+//   green clock  sent: written, not delivered yet (also while offline, TAD §9.3)
+//   grey circle  delivered: one of the other person's devices acknowledged it
+//   blue circle  read: the other person had the chat open
+//   red clock    failed: refused by the server (blocked, too long) or 5 tries
+//                failed WHILE CONNECTED. Tap it to try again (same id).
+// Updates arrive live (socket "message_status") and are re-checked on every
+// connect (/relay/status/sync). Read receipts go out (/relay/status/read)
+// for messages in the chat on screen while the app is in the foreground.
 
+import type { MessageStatus } from './chat-list';
 import type { ConversationStore, ChatMessage } from './conversation-store';
 
 export type SocketLike = {
@@ -51,8 +62,12 @@ type IncomingMessage = {
   createdAt?: string;
 };
 
+type StatusEvent = { clientMessageId: string; state: MessageStatus };
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const UNKNOWN_NAME = 'Sealine user';
+export const MAX_ATTEMPTS = 5;
+const RANK: Record<Exclude<MessageStatus, 'failed'>, number> = { sent: 1, delivered: 2, read: 3 };
 
 function statusOf(err: unknown): number | null {
   const s = (err as { status?: unknown } | null)?.status;
@@ -64,6 +79,8 @@ export type SendResult = 'ok' | 'empty' | 'too_long';
 export function createMessagingEngine(deps: EngineDeps, store: ConversationStore) {
   let socket: SocketLike | null = null;
   let openChatId: string | null = null;
+  let appActive = true;
+  const attempts = new Map<string, number>();
   let flushing = false;
   let flushAgain = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -78,29 +95,84 @@ export function createMessagingEngine(deps: EngineDeps, store: ConversationStore
     }, ms);
   }
 
+  // ── Status (S4-C6) ──
+  function applyStatus(ev: StatusEvent): void {
+    if (!ev || typeof ev.clientMessageId !== 'string') return;
+    const found = store.findMine(ev.clientMessageId);
+    if (!found) return;
+    const { partnerUserId, message } = found;
+    const cur = message.status;
+    let next: MessageStatus | null = null;
+    if (ev.state === 'failed') {
+      if (cur === 'sent') next = 'failed';
+    } else if (ev.state in RANK) {
+      if (!cur || cur === 'failed' || RANK[ev.state] > RANK[cur]) next = ev.state;
+    }
+    if (next || message.queued) store.update(partnerUserId, message.id, { ...(next ? { status: next } : {}), queued: false });
+  }
+
+  async function syncStatuses(): Promise<void> {
+    const ids: string[] = [];
+    for (const c of Object.values(store.get().chats)) {
+      for (const m of c.messages) if (m.mine && !m.queued && (m.status === 'sent' || m.status === 'delivered')) ids.push(m.id);
+    }
+    if (ids.length === 0) return;
+    try {
+      const r = await deps.api<{ statuses?: StatusEvent[] }>('/relay/status/sync', { clientMessageIds: ids.slice(-200) });
+      for (const st of r.statuses ?? []) applyStatus(st);
+    } catch {
+      /* the next connect tries again */
+    }
+  }
+
+  /** Read receipts for everything not yet reported in this chat. */
+  function markChatRead(partnerUserId: string): void {
+    const c = store.get().chats[partnerUserId];
+    if (!c) return;
+    for (const m of c.messages) {
+      if (m.mine || m.readReported || !m.senderDeviceId) continue;
+      store.update(partnerUserId, m.id, { readReported: true });
+      deps.api('/relay/status/read', { senderDeviceId: m.senderDeviceId, clientMessageId: m.id }).catch((err: unknown) => {
+        // 404 = the sender's status already expired: nothing more to do.
+        if (statusOf(err) !== 404) store.update(partnerUserId, m.id, { readReported: false });
+      });
+    }
+  }
+
+  const viewing = (partnerUserId: string) => appActive && openChatId === partnerUserId;
+
+  function markFailed(partnerUserId: string, id: string): void {
+    attempts.delete(id);
+    store.update(partnerUserId, id, { status: 'failed', queued: false });
+    // If the server did accept it (only the answer was lost), record the failure there too.
+    deps.api('/relay/status/failed', { clientMessageId: id, reason: 'RETRIES_EXHAUSTED' }).catch(() => undefined);
+  }
+
   async function sendOne(partnerUserId: string, m: ChatMessage): Promise<'done' | 'retry' | 'stop'> {
     let ciphertext: string;
     try {
       ciphertext = await deps.encrypt(partnerUserId, m.text);
     } catch {
-      store.update(partnerUserId, m.id, { status: 'failed', queued: false });
+      markFailed(partnerUserId, m.id);
       return 'done';
     }
     try {
-      await deps.api('/relay/send', {
+      const r = await deps.api<{ status?: StatusEvent }>('/relay/send', {
         clientMessageId: m.id,
         recipientUserId: partnerUserId,
         ciphertext,
         messageType: 'text',
       });
+      attempts.delete(m.id);
       store.update(partnerUserId, m.id, { queued: false });
+      if (r?.status) applyStatus(r.status); // a retried message may already be delivered
       return 'done';
     } catch (err) {
       const status = statusOf(err);
       if (status === 401) return 'stop'; // session over: the app is logging out
       if (status === null || status === 429 || status >= 500) return 'retry';
       // 400 / 403 BLOCKED / 404 no active devices / 413 too long: retrying won't help.
-      store.update(partnerUserId, m.id, { status: 'failed', queued: false });
+      markFailed(partnerUserId, m.id);
       return 'done';
     }
   }
@@ -119,7 +191,13 @@ export function createMessagingEngine(deps: EngineDeps, store: ConversationStore
           const outcome = await sendOne(partnerUserId, message);
           if (outcome === 'stop') return;
           if (outcome === 'retry') {
-            scheduleFlush(3000); // keep the order: later messages wait behind this one
+            const n = (attempts.get(message.id) ?? 0) + 1;
+            attempts.set(message.id, n);
+            if (n >= MAX_ATTEMPTS) {
+              markFailed(partnerUserId, message.id);
+              continue;
+            }
+            scheduleFlush(1000 * 2 ** n); // keep the order: later messages wait behind this one
             return;
           }
         }
@@ -158,19 +236,21 @@ export function createMessagingEngine(deps: EngineDeps, store: ConversationStore
         senderDeviceId: m.senderDeviceId,
         readReported: !hasClientId,
       },
-      openChatId !== partner,
+      !viewing(partner),
     );
     try {
       await deps.api('/relay/ack', { messageId: m.id });
     } catch {
       /* the backend re-sends it on the next connect */
     }
+    if (viewing(partner)) markChatRead(partner);
   }
 
   const onMessage = (m: IncomingMessage) => {
     void receive(m);
   };
   const onConnect = () => {
+    void syncStatuses();
     void flush();
   };
 
@@ -179,10 +259,13 @@ export function createMessagingEngine(deps: EngineDeps, store: ConversationStore
     start(s: SocketLike): () => void {
       socket = s;
       s.on('message', onMessage);
+      s.on('message_status', applyStatus);
       s.on('connect', onConnect);
+      if (s.connected) void syncStatuses();
       void flush();
       return () => {
         s.off('message', onMessage);
+        s.off('message_status', applyStatus);
         s.off('connect', onConnect);
         if (retryTimer) clearTimeout(retryTimer);
         retryTimer = null;
@@ -208,7 +291,23 @@ export function createMessagingEngine(deps: EngineDeps, store: ConversationStore
     /** The conversation on screen (null when none): its messages don't count as unread. */
     setOpenChat(partnerUserId: string | null): void {
       openChatId = partnerUserId;
-      if (partnerUserId) store.clearUnread(partnerUserId);
+      if (partnerUserId) {
+        store.clearUnread(partnerUserId);
+        if (appActive) markChatRead(partnerUserId);
+      }
+    },
+
+    /** S4-C6: app in the foreground (AppState "active")? Read receipts only go out then. */
+    setAppActive(active: boolean): void {
+      appActive = active;
+      if (active && openChatId) markChatRead(openChatId);
+    },
+
+    /** S4-C6: tap on a red clock — send the same message (same id) again. */
+    retry(partnerUserId: string, id: string): void {
+      attempts.delete(id);
+      store.update(partnerUserId, id, { status: 'sent', queued: true });
+      void flush();
     },
 
     /** For tests: wait until the outbox has been tried. */

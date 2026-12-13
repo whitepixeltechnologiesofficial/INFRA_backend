@@ -8,8 +8,10 @@
 // Sending: the message shows at once with a green clock (TAD §9.2) and is
 // sent through the relay; it waits (still green) while the phone is offline.
 // Receiving: messages arrive on the live connection, also the ones queued
-// while the phone was offline. S4-C6 adds the other status states, read
-// receipts and "tap to retry".
+// while the phone was offline.
+// S4-C6: grey circle (delivered) and blue circle (read) come from the
+// server; a red clock is a button that sends the message again; an orange
+// "Reconnecting…" strip shows while the live connection is down (TAD §9.5).
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -31,7 +33,15 @@ import { useThemeContext } from '@/providers/ThemeProvider';
 import { ChatAvatar } from '@/components/chat-avatar';
 import { MessageStatusIcon } from '@/components/message-status-icon';
 import { getMessageCrypto } from '@/lib/message-crypto';
-import { MAX_TEXT_LENGTH, closeChat, openChat, sendText, useConversation } from '@/lib/messaging';
+import {
+  MAX_TEXT_LENGTH,
+  closeChat,
+  openChat,
+  retryMessage,
+  sendText,
+  useConnected,
+  useConversation,
+} from '@/lib/messaging';
 import type { ChatMessage } from '@/lib/conversation-store';
 import type { ThemeColors } from '@/lib/theme';
 
@@ -59,7 +69,8 @@ function dayLabel(at: number): string {
 
 type Row = { kind: 'day'; key: string; label: string } | { kind: 'msg'; key: string; m: ChatMessage };
 
-function Bubble({ m, colors }: { m: ChatMessage; colors: ThemeColors }) {
+function Bubble({ m, colors, partnerUserId }: { m: ChatMessage; colors: ThemeColors; partnerUserId: string }) {
+  const failed = m.mine && m.status === 'failed';
   return (
     <View style={[styles.bubbleRow, m.mine ? styles.mineRow : styles.theirsRow]} testID="message">
       <View
@@ -73,8 +84,19 @@ function Bubble({ m, colors }: { m: ChatMessage; colors: ThemeColors }) {
         <Text style={[styles.text, { color: colors.text }]}>{m.text}</Text>
         <View style={styles.meta}>
           <Text style={[styles.time, { color: colors.textDim }]}>{clock(m.at)}</Text>
-          {m.mine ? <MessageStatusIcon status={m.status ?? 'sent'} size={12} /> : null}
+          {failed ? (
+            <TouchableOpacity
+              onPress={() => retryMessage(partnerUserId, m.id)}
+              hitSlop={10}
+              accessibilityLabel="Not sent. Tap to try again"
+            >
+              <MessageStatusIcon status="failed" size={12} />
+            </TouchableOpacity>
+          ) : m.mine ? (
+            <MessageStatusIcon status={m.status ?? 'sent'} size={12} />
+          ) : null}
         </View>
+        {failed ? <Text style={[styles.failed, { color: colors.error }]}>Not sent. Tap the clock to try again.</Text> : null}
       </View>
     </View>
   );
@@ -84,6 +106,7 @@ export default function ConversationScreen() {
   const { colors } = useThemeContext();
   const { chatId, name } = useLocalSearchParams<{ chatId: string; name?: string }>();
   const chat = useConversation(chatId);
+  const online = useConnected();
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const title = chat?.name || name || 'Chat';
@@ -140,6 +163,12 @@ export default function ConversationScreen() {
         </View>
       </View>
 
+      {!online ? (
+        <View style={styles.recon} accessibilityRole="alert">
+          <Text style={styles.reconText}>Reconnecting… messages you write will send when you&apos;re back online.</Text>
+        </View>
+      ) : null}
+
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <FlatList
           inverted
@@ -150,7 +179,7 @@ export default function ConversationScreen() {
             item.kind === 'day' ? (
               <Text style={[styles.day, { color: colors.textDim }]}>{item.label}</Text>
             ) : (
-              <Bubble m={item.m} colors={colors} />
+              <Bubble m={item.m} colors={colors} partnerUserId={chatId} />
             )
           }
           ListEmptyComponent={
@@ -215,6 +244,9 @@ const styles = StyleSheet.create({
   text: { fontSize: 15, fontFamily: FONTS.body, lineHeight: 20 },
   meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, marginTop: 2 },
   time: { fontSize: 10.5, fontFamily: FONTS.body },
+  failed: { fontSize: 11, fontFamily: FONTS.body, marginTop: 2 },
+  recon: { backgroundColor: '#E0A93B', paddingVertical: 6, paddingHorizontal: 16 },
+  reconText: { color: '#111', fontSize: 12, fontFamily: FONTS.bodyMedium },
   empty: { textAlign: 'center', fontSize: 13, fontFamily: FONTS.body, marginTop: 30, transform: [{ scaleY: -1 }] },
   error: { fontSize: 12.5, fontFamily: FONTS.body, paddingHorizontal: 16, paddingBottom: 4 },
   counter: { fontSize: 11.5, fontFamily: FONTS.body, paddingHorizontal: 16, paddingBottom: 4, textAlign: 'right' },
