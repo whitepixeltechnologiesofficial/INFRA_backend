@@ -6,9 +6,11 @@
 //   - every change is mirrored into lib/chat-store.ts, which the Chats tab draws;
 //   - the engine listens on the app's one live connection (lib/realtime.ts).
 //
-// Screens use: useConversation(), openChat(), closeChat(), sendText().
+// Screens use: useConversation(), openChat(), closeChat(), sendText(),
+// retryMessage() and useConnected() (S4-C6).
 
 import { useSyncExternalStore } from 'react';
+import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
 import { authPost } from './api';
@@ -55,6 +57,30 @@ const engine = createMessagingEngine(
   store,
 );
 
+// ── S4-C6: connection state, for the "Reconnecting…" strip ──
+let connected = false;
+const connectionListeners = new Set<() => void>();
+function setConnected(v: boolean): void {
+  if (connected === v) return;
+  connected = v;
+  for (const l of [...connectionListeners]) l();
+}
+export function useConnected(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      connectionListeners.add(l);
+      return () => {
+        connectionListeners.delete(l);
+      };
+    },
+    () => connected,
+    () => connected,
+  );
+}
+
+// S4-C6: read receipts only while the app is on screen.
+AppState.addEventListener('change', (s) => engine.setAppActive(s === 'active'));
+
 /** Load this account's chats and start listening. Returns the stop function. */
 export async function startMessaging(forUserId: string, socket: SocketLike): Promise<() => void> {
   if (userId !== forUserId) {
@@ -70,7 +96,17 @@ export async function startMessaging(forUserId: string, socket: SocketLike): Pro
       loading = false;
     }
   }
-  return engine.start(socket);
+  const onUp = () => setConnected(true);
+  const onDown = () => setConnected(false);
+  socket.on('connect', onUp);
+  socket.on('disconnect', onDown);
+  setConnected(socket.connected);
+  const stop = engine.start(socket);
+  return () => {
+    socket.off('connect', onUp);
+    socket.off('disconnect', onDown);
+    stop();
+  };
 }
 
 /** Log out: forget every conversation on this phone. */
@@ -100,6 +136,11 @@ export function closeChat(): void {
 
 export function sendText(partnerUserId: string, text: string): SendResult {
   return engine.sendText(partnerUserId, text);
+}
+
+/** S4-C6: tap on a red clock. */
+export function retryMessage(partnerUserId: string, messageId: string): void {
+  engine.retry(partnerUserId, messageId);
 }
 
 /** React: one conversation, re-drawn on every change. */

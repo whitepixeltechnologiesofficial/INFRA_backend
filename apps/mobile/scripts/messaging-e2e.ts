@@ -107,9 +107,10 @@ async function main() {
   check('shown at once with a green clock, in the outbox', mine()?.status === 'sent' && mine()?.queued === true, mine());
   check('text is trimmed', mine()?.text === 'வணக்கம் Krisha 👋');
   check('accepted by the server -> leaves the outbox', await until(() => mine()?.queued === false), mine());
-  check('chat list row: preview, my message, green clock', (() => {
+  // S4-C6: B is online, so the green clock may already have turned grey.
+  check('chat list row: preview, my message, status icon', (() => {
     const row = toSummaries(A.store.get())[0];
-    return row?.lastMessagePreview === 'வணக்கம் Krisha 👋' && row.lastMessageFromMe && row.lastMessageStatus === 'sent' && row.name === 'Krisha (college)';
+    return row?.lastMessagePreview === 'வணக்கம் Krisha 👋' && row.lastMessageFromMe && (row.lastMessageStatus === 'sent' || row.lastMessageStatus === 'delivered') && row.name === 'Krisha (college)';
   })());
   const got = () => B.store.get().chats[pa.userId];
   check('B receives it live, decrypted, under the address-book name', await until(() => got()?.messages.length === 1) && got()?.messages[0]?.text === 'வணக்கம் Krisha 👋' && got()?.name === 'Mervin', got());
