@@ -53,10 +53,9 @@ CORS_ORIGIN=http://localhost:3000
 # Contact hash global salt (required for DB-2.3)
 GLOBAL_SALT=a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456
 
-# SMS delivery (optional - if unset, OTP prints to console)
-# SMS_TWILIO_ACCOUNT_SID=
-# SMS_TWILIO_AUTH_TOKEN=
-# SMS_TWILIO_FROM=
+# Reverse SMS (S4-A2) - required for phone verification, see "Phone verification" below
+# SMS_GATEWAY_NUMBER=
+# SMS_GATEWAY_WEBHOOK_SECRET=
 EOF
 ```
 
@@ -170,70 +169,74 @@ DrizzleQueryError: column "created_at" of relation "contact_hashes" does not exi
 ### After Migration (Expected Success)
 With the migration applied, registration should succeed.
 
-**Test it:** Proceed to Test 2 below — if registration works, Error #2 is fixed.
+**Test it:** Proceed to Test 3 below - if registration works, Error #2 is fixed.
 
 ---
 
-## Manual Test 2: Error #3 — Live API Format Tolerance
+## Manual Test 2: Phone verification (reverse SMS)
 
-**What we're testing:** That the live `/otp/send` endpoint now normalizes phone inputs.
+**What we're testing:** The user proves the number belongs to them by **sending** an SMS from that phone to our gateway phone. This replaces the old OTP codes: `/otp/send` and `/otp/verify` no longer exist.
 
-### Test 2a: Phone Number with Spaces (Previously REJECTED)
+**Setup:** follow the **S4-A2 runbook — "Gateway phone runbook"** (Docmost), **Steps 6–7**. In short:
 
-```bash
-curl -X POST http://localhost:4000/api/v1/onboarding/otp/send \
-  -H "Content-Type: application/json" \
-  -d '{"phoneNumber": "+91 98765 00022"}'
-```
+- `SMS_GATEWAY_NUMBER` — the gateway phone in E.164, e.g. `+919876543210`
+- `SMS_GATEWAY_WEBHOOK_SECRET` — the signing key from the "SMS Gateway for Android" app
+- the gateway app forwards each received SMS to `POST /api/v1/webhooks/sms-gateway`, signed with `X-Signature` + `X-Timestamp`
 
-**Expected response:**
-```json
-{"success": true}
-```
+Then, **after** `/accept-legal` for the number:
 
-**Backend console should print:**
-```
-[SMS-DEV] OTP for +919876500022: 123456
-```
-
-✅ **PASS:** Number with spaces was normalized to `+919876500022`
-
-### Test 2b: Phone Number Without Country Code (Previously REJECTED)
+### Step 1: Start verification
 
 ```bash
-curl -X POST http://localhost:4000/api/v1/onboarding/otp/send \
+curl -X POST http://localhost:4000/api/v1/onboarding/verify/start \
   -H "Content-Type: application/json" \
-  -d '{"phoneNumber": "9876500022"}'
+  -d '{"phoneNumber": "+91 98765 00099", "platform": "android"}'
 ```
 
-**Expected response:**
+**Expected response (200):**
 ```json
-{"success": true}
+{
+  "verificationId": "0c1f4a26-8f0e-4a3c-9d55-1d3f6c2b7a41",
+  "pollToken": "V1StGXR8_Z5jdHi6B-myT…",
+  "smsText": "SEALINE VERIFY 7K4M9Q2X",
+  "gatewayNumber": "+919876543210",
+  "expiresInSeconds": 600
+}
 ```
 
-✅ **PASS if accepted:** Number without country code was normalized (if you pass a default country in `normalizePhoneNumber()`)
+✅ The number above contains spaces — `withNormalizedPhone` normalizes it to `+919876500099`, so this also covers the old format-tolerance check. Messy formats (`+1 (415) 555-0123`, dashes) are accepted the same way; a number without a country code is rejected with `400 INVALID_PHONE`.
 
-⚠️ **Note:** Without a country code, `libphonenumber` cannot normalize. This will fail with `{"error":"INVALID_PHONE"}`. This is expected behavior unless you configure a default country.
+### Step 2: Send the SMS from the phone
 
-### Test 2c: Phone Number with Dashes and Parens (Previously REJECTED)
+The app opens Messages with `smsText` prefilled and `gatewayNumber` as the recipient. Send it **from the number you started with**.
+
+### Step 3: Check the result
 
 ```bash
-curl -X POST http://localhost:4000/api/v1/onboarding/otp/send \
+curl -X POST http://localhost:4000/api/v1/onboarding/verify/check \
   -H "Content-Type: application/json" \
-  -d '{"phoneNumber": "+1 (415) 555-0123"}'
+  -d '{"verificationId": "0c1f4a26-…", "pollToken": "…"}'
 ```
 
-**Expected response:**
-```json
-{"success": true}
-```
+Poll every 2 seconds:
 
-**Backend console:**
-```
-[SMS-DEV] OTP for +14155550123: 789012
-```
+| Gateway received | Response |
+|---|---|
+| nothing yet | `{"status":"waiting"}` |
+| SMS from the **right** number | `{"status":"success","routing":"profile_setup"\|"chats","accessToken":…,"refreshToken":…,"userId":…,"sessionId":…,"deviceId":…}` |
+| SMS from a **different** number | `{"status":"wrong_number","attemptsRemaining":2}` |
+| 3 wrong-number SMS | `{"status":"too_many_attempts","secondsRemaining":…}` |
+| 10 minutes passed | `{"status":"expired"}` |
+| unknown id / wrong poll token / already used | `404 {"error":"NO_ACTIVE_VERIFICATION"}` |
 
-✅ **PASS:** Number with parens/dashes was normalized to `+14155550123`
+✅ **PASS:** right number → `success`; wrong number → `wrong_number`.
+❌ **FAIL:** `success` for a number that never sent the SMS, or the correct SMS never turns into `success` (check the gateway app is running and the webhook secret matches).
+
+**Common errors:**
+
+- `503 VERIFICATION_UNAVAILABLE` → `SMS_GATEWAY_NUMBER` is not set on the backend.
+- `403 LEGAL_ACCEPTANCE_REQUIRED` → run `/accept-legal` for this number first.
+- `429 RESEND_COOLDOWN_ACTIVE` / `LOCKED_OUT` → 30 s between two starts per number; a number locks for 30 s after 3 wrong-number SMS.
 
 ---
 
@@ -254,38 +257,39 @@ curl -X POST http://localhost:4000/api/v1/onboarding/accept-legal \
 {"success": true}
 ```
 
-### Step 2: Send OTP (with spaces in phone number)
+### Step 2: Start phone verification (reverse SMS)
 
 ```bash
-curl -X POST http://localhost:4000/api/v1/onboarding/otp/send \
+curl -X POST http://localhost:4000/api/v1/onboarding/verify/start \
   -H "Content-Type: application/json" \
-  -d '{"phoneNumber": "+91 98765 00099"}'
+  -d '{"phoneNumber": "+91 98765 00099", "platform": "android"}'
 ```
 
 **Expected:**
 ```json
-{"success": true}
+{
+  "verificationId": "0c1f4a26-8f0e-4a3c-9d55-1d3f6c2b7a41",
+  "pollToken": "V1StGXR8_Z5jdHi6B-myT…",
+  "smsText": "SEALINE VERIFY 7K4M9Q2X",
+  "gatewayNumber": "+919876543210",
+  "expiresInSeconds": 600
+}
 ```
 
-**Backend console will print:**
-```
-[SMS-DEV] OTP for +919876500099: 654321
-```
+**Send `smsText` to `gatewayNumber` from +91 98765 00099** (see Manual Test 2, Step 2).
 
-**Copy the OTP code** (e.g., `654321`)
-
-### Step 3: Verify OTP
+### Step 3: Check the verification result
 
 ```bash
-curl -X POST http://localhost:4000/api/v1/onboarding/otp/verify \
+curl -X POST http://localhost:4000/api/v1/onboarding/verify/check \
   -H "Content-Type: application/json" \
   -d '{
-    "phoneNumber": "+91 98765 00099",
-    "code": "654321"
+    "verificationId": "<from Step 2>",
+    "pollToken": "<from Step 2>"
   }'
 ```
 
-**Expected response:**
+**Expected response (once the SMS arrives):**
 ```json
 {
   "status": "success",
@@ -293,7 +297,8 @@ curl -X POST http://localhost:4000/api/v1/onboarding/otp/verify \
   "accessToken": "eyJhbGciOiJIUzI1NiIs...",
   "refreshToken": "cb_...",
   "userId": "8b90ad89-454b-442f-9fa3-a66b731892b0",
-  "sessionId": "4f165a27-8dad-466c-af99-85a46b1e1bb7"
+  "sessionId": "4f165a27-8dad-466c-af99-85a46b1e1bb7",
+  "deviceId": "3f6b1c8e-..."
 }
 ```
 
@@ -383,8 +388,9 @@ npx tsx src/utils/phone-hash.test.ts
 |---|---|---|
 | ☐ | Migration applied (created_at column exists) | |
 | ☐ | Backend starts without errors | |
-| ☐ | Test 2a: Phone with spaces accepted | |
-| ☐ | Test 2c: Phone with parens/dashes accepted | |
+| ☐ | Test 2: `/verify/start` returns `verificationId` + `pollToken` | |
+| ☐ | Test 2: SMS from the right number → `success` | |
+| ☐ | Test 2: SMS from a different number → `wrong_number` | |
 | ☐ | Test 3: Full registration succeeds | |
 | ☐ | Test 3: contact_hashes row created with created_at | |
 | ☐ | Test 4: Documentation corrected | |

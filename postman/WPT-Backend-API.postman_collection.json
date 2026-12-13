@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "wpt-backend-4f7c-4b5e-8a3b-20260914100000",
     "name": "WPT Backend API",
-    "description": "All endpoints for the WPT/ONB backend. Base path is /api/v1 (mounted in app.ts).\n\n## Setup\n1. Edit the Collection variables:\n   - `base_url` -> backend host, e.g. `http://localhost:4000/api/v1` (or `http://10.108.18.22:4000/api/v1` when testing from a phone)\n   - `phone` -> a valid E.164 test number (libphonenumber-js rejects 555-exchange numbers; use e.g. `+12125551171`)\n   - `other_phone` -> a second valid number, e.g. `+12125561172`\n   - `otp_code` -> 6-digit code shown in the backend console as `[SMS-DEV] OTP for <phone>: <code>` (no real SMS provider configured)\n   - `jwt_secret` -> value of JWT_SECRET from apps/backend/.env (needed to mint the admin token)\n   - `admin_id` -> an existing uuid from dashboard_admins (owner: `c107d002-0cee-4317-baf3-0d3b3fa63c67`)\n\n## Flow\nRun in order: Health -> Onboarding (send OTP, accept legal, verify) which stashes access/refresh tokens -> Profile -> Blocks -> Reports -> Relay -> Moderation -> Debug.\n\nNotes:\n- `/otp/verify` must come AFTER `/accept-legal` (returns 403 LEGAL_ACCEPTANCE_REQUIRED otherwise).\n- Wrong OTP codes count toward a 3-attempt lockout; verify-before-legal does not consume attempts.\n- Authenticated requests set `Authorization: Bearer {{access_token}}` via a collection pre-request script. Optionally add `deviceId` from the verify response where an endpoint needs it.\n- Debug routes are triple-gated (DEBUG=1 + NODE_ENV!=production + localhost) and 404 unless enabled.\n- SMS_TWILIO_* envs are empty, so the OTP code only prints to the backend console.",
+    "description": "All endpoints for the WPT/ONB backend. Base path is /api/v1 (mounted in app.ts).\n\n## Setup\n1. Edit the Collection variables:\n   - `base_url` -> backend host, e.g. `http://localhost:4000/api/v1` (or `http://10.108.18.22:4000/api/v1` when testing from a phone)\n   - `phone` -> a valid E.164 test number (libphonenumber-js rejects 555-exchange numbers; use e.g. `+12125551171`)\n   - `other_phone` -> a second valid number, e.g. `+12125561172`\n   - `verification_id` / `poll_token` -> filled automatically by `POST /onboarding/verify/start`\n   - `jwt_secret` -> value of JWT_SECRET from apps/backend/.env (needed to mint the admin token)\n   - `admin_id` -> an existing uuid from dashboard_admins (owner: `c107d002-0cee-4317-baf3-0d3b3fa63c67`)\n\n## Flow\nRun in order: Health -> Onboarding (accept legal, start phone verification, check) which stashes access/refresh tokens -> Profile -> Blocks -> Reports -> Relay -> Moderation -> Debug.\n\nNotes:\n- Phone verification is reverse SMS: the user sends `smsText` from their own phone to the gateway number, then `/verify/check` returns `success`. `/otp/send` and `/otp/verify` no longer exist.\n- `/onboarding/verify/start` must come AFTER `/accept-legal` (returns 403 LEGAL_ACCEPTANCE_REQUIRED otherwise). The SMS must come from the same number that started the verification, or `/verify/check` returns `wrong_number`.\n- Authenticated requests set `Authorization: Bearer {{access_token}}` via a collection pre-request script. Optionally add `deviceId` from the verify response where an endpoint needs it.\n- Debug routes are triple-gated (DEBUG=1 + NODE_ENV!=production + localhost) and 404 unless enabled.\n- SMS_GATEWAY_NUMBER and SMS_GATEWAY_WEBHOOK_SECRET must be set in apps/backend/.env, and the gateway phone app must be connected (see the S4-A2 Gateway phone runbook). Without them `/verify/start` returns 503 VERIFICATION_UNAVAILABLE.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     "version": "1.0.0"
   },
@@ -10,7 +10,8 @@
     { "key": "base_url", "value": "http://localhost:4000/api/v1" },
     { "key": "phone", "value": "+12125551171" },
     { "key": "other_phone", "value": "+12125561172" },
-    { "key": "otp_code", "value": "123456" },
+    { "key": "verification_id", "value": "" },
+    { "key": "poll_token", "value": "" },
     { "key": "access_token", "value": "" },
     { "key": "refresh_token", "value": "" },
     { "key": "user_id", "value": "" },
@@ -105,32 +106,6 @@
           ]
         },
         {
-          "name": "POST /onboarding/otp/send",
-          "request": {
-            "method": "POST",
-            "header": [],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n    \"phoneNumber\": \"{{phone}}\"\n}",
-              "options": { "raw": { "language": "json" } }
-            },
-            "url": { "raw": "{{base_url}}/onboarding/otp/send", "host": ["{{base_url}}"], "path": ["onboarding", "otp", "send"] },
-            "description": "Sends an OTP (prints code to server console, no real SMS). Rate limited to 3 per 60s per phone:\n- 200 {\"success\":true}\n- 429 {\"error\":\"RESEND_COOLDOWN_ACTIVE\",\"secondsRemaining\":\"N\"}\n- 400 INVALID_PHONE"
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('success sent', () => pm.expect(pm.response.json().success).to.eql(true));",
-                  "console.log('Read the 6-digit code from the backend console ([SMS-DEV] OTP for ' + pm.collectionVariables.get('phone') + ') and set collection variable otp_code.');"
-                ]
-              }
-            }
-          ]
-        },
-        {
           "name": "POST /onboarding/accept-legal",
           "request": {
             "method": "POST",
@@ -141,7 +116,7 @@
               "options": { "raw": { "language": "json" } }
             },
             "url": { "raw": "{{base_url}}/onboarding/accept-legal", "host": ["{{base_url}}"], "path": ["onboarding", "accept-legal"] },
-            "description": "MUST run before /otp/verify. Returns {\"success\":true}. Stores legal acceptance for the phone."
+            "description": "MUST run before /onboarding/verify/start. Returns {\"success\":true}. Stores legal acceptance for the phone."
           },
           "event": [
             {
@@ -154,17 +129,51 @@
           ]
         },
         {
-          "name": "POST /onboarding/otp/verify",
+          "name": "POST /onboarding/verify/start",
           "request": {
             "method": "POST",
             "header": [],
             "body": {
               "mode": "raw",
-              "raw": "{\n    \"phoneNumber\": \"{{phone}}\",\n    \"code\": \"{{otp_code}}\"\n}",
+              "raw": "{\n    \"phoneNumber\": \"{{phone}}\",\n    \"platform\": \"android\"\n}",
               "options": { "raw": { "language": "json" } }
             },
-            "url": { "raw": "{{base_url}}/onboarding/otp/verify", "host": ["{{base_url}}"], "path": ["onboarding", "otp", "verify"] },
-            "description": "Verifies OTP. On success returns {\"status\":\"success\",\"routing\":\"profile_setup\"|\"chats\",\"accessToken\",\"refreshToken\",\"userId\",\"sessionId\"}.\n\nNon-fatal states (HTTP 200): wrong_code + attemptsRemaining, expired, locked_out, attempts_exhausted.\nErrors: 403 LEGAL_ACCEPTANCE_REQUIRED (if accept-legal not run), 400 INVALID_CODE_FORMAT / NO_ACTIVE_SESSION / INVALID_PHONE.\n\nThis request stashes accessToken, refreshToken, userId, sessionId into collection variables."
+            "url": { "raw": "{{base_url}}/onboarding/verify/start", "host": ["{{base_url}}"], "path": ["onboarding", "verify", "start"] },
+            "description": "Starts reverse-SMS phone verification (S4-B1). Returns {\"verificationId\",\"pollToken\",\"smsText\",\"gatewayNumber\",\"expiresInSeconds\"}.\nThe user sends `smsText` from their own phone to `gatewayNumber`, then calls /verify/check.\n\nErrors: 400 INVALID_PHONE / INVALID_PLATFORM, 403 LEGAL_ACCEPTANCE_REQUIRED (run accept-legal first), 429 RESEND_COOLDOWN_ACTIVE / LOCKED_OUT (with secondsRemaining), 503 VERIFICATION_UNAVAILABLE (SMS_GATEWAY_NUMBER not set).\n\nThis request stashes verificationId + pollToken into collection variables."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('verification_id', j.verificationId);",
+                  "pm.collectionVariables.set('poll_token', j.pollToken);",
+                  "pm.test('got verification', () => {",
+                  "  pm.expect(j.verificationId).to.be.a('string').and.not.empty;",
+                  "  pm.expect(j.pollToken).to.be.a('string').and.not.empty;",
+                  "  pm.expect(j.smsText).to.match(/^SEALINE VERIFY /);",
+                  "});",
+                  "console.log('Send \"' + j.smsText + '\" from ' + pm.collectionVariables.get('phone') + ' to ' + j.gatewayNumber + ', then run verify/check.');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST /onboarding/verify/check",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"verificationId\": \"{{verification_id}}\",\n    \"pollToken\": \"{{poll_token}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{base_url}}/onboarding/verify/check", "host": ["{{base_url}}"], "path": ["onboarding", "verify", "check"] },
+            "description": "Poll every 2 s after the user sends the SMS.\n\n200: {\"status\":\"waiting\"} | {\"status\":\"wrong_number\",\"attemptsRemaining\"} | {\"status\":\"too_many_attempts\",\"secondsRemaining\"} | {\"status\":\"expired\"} | {\"status\":\"success\",\"routing\",\"accessToken\",\"refreshToken\",\"userId\",\"sessionId\",\"deviceId\"}.\n404 NO_ACTIVE_VERIFICATION (unknown id, wrong poll token, or already used).\n\nOn success this request stashes accessToken, refreshToken, userId, sessionId, deviceId into collection variables."
           },
           "event": [
             {
@@ -179,16 +188,18 @@
                   "  pm.collectionVariables.set('refresh_token', j.refreshToken);",
                   "  pm.collectionVariables.set('user_id', j.userId);",
                   "  pm.collectionVariables.set('session_id', j.sessionId);",
+                  "  pm.collectionVariables.set('device_id', j.deviceId);",
                   "  pm.test('got tokens', () => {",
                   "    pm.expect(j.accessToken).to.be.a('string').and.not.empty;",
                   "    pm.expect(j.refreshToken).to.be.a('string').and.not.empty;",
                   "    pm.expect(j.routing).to.be.oneOf(['chats','profile_setup']);",
                   "  });",
+                  "} else if (j.status === 'wrong_number') {",
+                  "  pm.test('wrong number, attempts remain', () => pm.expect(j.attemptsRemaining).to.be.a('number'));",
                   "} else {",
-                  "  pm.test('non-success state: ' + j.status, () => {",
-                  "    if (j.status === 'wrong_code') pm.expect(j.attemptsRemaining).to.be.a('number');",
-                  "  });",
-                  "}"
+                  "  pm.test('state: ' + j.status, () => {});",
+                  "}",
+                  "console.log('verification state: ' + j.status);"
                 ]
               }
             }
