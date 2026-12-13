@@ -10,7 +10,7 @@
         "ios": "node ./scripts/sync-backend-url.js && expo run:ios",
         "web": "node ./scripts/sync-backend-url.js && expo start --web",
         "lint": "expo lint",
-        "test": "tsx lib/chat-list.test.ts && tsx lib/legal-navigation.test.ts && tsx lib/link-code.test.ts && tsx lib/session-alerts.test.ts && tsx lib/verify-flow.test.ts && tsx lib/contact-hash.test.ts && tsx lib/conversation-store.test.ts"
+        "test": "tsx lib/chat-list.test.ts && tsx lib/legal-navigation.test.ts && tsx lib/link-code.test.ts && tsx lib/session-alerts.test.ts && tsx lib/verify-flow.test.ts && tsx lib/contact-hash.test.ts && tsx lib/conversation-store.test.ts && tsx lib/report-evidence.test.ts"
     },
     "dependencies": {
         "@expo-google-fonts/fraunces": "^0.4.1",

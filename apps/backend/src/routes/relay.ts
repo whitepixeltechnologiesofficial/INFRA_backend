@@ -495,8 +495,13 @@ router.post("/send", async (req: Request, res: Response) => {
       rows,
       ...(sentStatus ? { status: toStatusEvent(sentStatus) } : {}),
     });
-  } catch {
-    console.error("POST /relay/send error");
+  } catch (err) {
+    // Log the database's own reason (the missing table/column name) so a
+    // stale schema is diagnosable from the log. Do not log the query or its
+    // parameters: an insert carries the message ciphertext.
+    const cause = (err as { cause?: unknown }).cause;
+    const reason = cause instanceof Error ? cause.message : ((err as { name?: string }).name ?? "unknown");
+    console.error("POST /relay/send error:", reason);
     res.status(500).json({ error: "Internal server error" });
   }
 });
