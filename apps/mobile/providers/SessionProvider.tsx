@@ -7,6 +7,7 @@ import { useForceLogout } from '@/hooks/useForceLogout';
 import { onSessionEnded } from '@/lib/api';
 import { loadContacts } from '@/lib/contacts-sync';
 import { startMessaging } from '@/lib/messaging';
+import { registerPushToken } from '@/lib/push';
 import { connectRealtime } from '@/lib/realtime';
 
 type SessionContextType = ReturnType<typeof useSession>;
@@ -36,6 +37,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       .then((s) => {
         if (cancelled) s();
         else stop = s;
+      })
+      // S4-C8: register this phone's push token (skipped quietly where not available).
+      .then(() => (cancelled ? undefined : registerPushToken()))
+      .then((r) => {
+        if (r && r !== 'registered') console.log(`[push] token not registered: ${r}`);
       });
     return () => {
       cancelled = true;
