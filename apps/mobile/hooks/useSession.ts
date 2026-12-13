@@ -15,6 +15,7 @@ import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import { Platform, AppState, AppStateStatus } from 'react-native';
 import { clearLocalData } from '@/lib/local-data';
+import { unregisterPushToken } from '@/lib/push';
 
 const getDeviceName = (): string => {
   const platform = Platform.OS === 'ios' ? 'iPhone' : 'Android';
@@ -177,6 +178,7 @@ export const useSession = () => {
   };
 
   const logout = async () => {
+    await unregisterPushToken(); // S4-C8: before the tokens are deleted
     await clearLocalData();
     await SecureStore.deleteItemAsync('userId');
     await SecureStore.deleteItemAsync('deviceId');

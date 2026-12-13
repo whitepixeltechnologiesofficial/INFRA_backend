@@ -15,6 +15,7 @@ import messageStatusRoutes from "./routes/message-status.js";
 import prekeysRoutes from "./routes/prekeys.js";
 import linkingRoutes from "./routes/linking.js";
 import contactsRoutes from "./routes/contacts.js";
+import pushRoutes from "./routes/push.js";
 import adminRoutes from "./routes/admin.js";
 import { smsGatewayWebhook } from "./routes/sms-gateway-webhook.js";
 import { drainQueuedMessages } from "./ws/offline-drain.js";
@@ -104,6 +105,8 @@ app.use((req, res, next) => {
   app.use(`/api/${API_VERSION}/prekeys`, prekeysRoutes);
   app.use(`/api/${API_VERSION}/linking`, linkingRoutes);
   app.use(`/api/${API_VERSION}/contacts`, contactsRoutes);
+  // S4-C8: push tokens (register / unregister this device).
+  app.use(`/api/${API_VERSION}/push`, pushRoutes);
   // S4-B8: dashboard login + read-only reports list (MANDATORY EXTRA REVIEW).
   app.use(`/api/${API_VERSION}/admin`, adminRoutes);
 
