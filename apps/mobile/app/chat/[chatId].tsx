@@ -12,9 +12,13 @@
 // S4-C6: grey circle (delivered) and blue circle (read) come from the
 // server; a red clock is a button that sends the message again; an orange
 // "Reconnecting…" strip shows while the live connection is down (TAD §9.5).
+// S4-C7: "⋮" menu -> Block / Unblock, Report. Long-press their message ->
+// Report (or Report and block). Blocking is two-way (TAD §15.1); a blocked
+// chat shows "You blocked …" instead of the composer.
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -43,6 +47,9 @@ import {
   useConversation,
 } from '@/lib/messaging';
 import type { ChatMessage } from '@/lib/conversation-store';
+import { contactFor } from '@/lib/contacts-sync';
+import { block, isBlocked, report, unblock } from '@/lib/moderation';
+import { buildEvidence } from '@/lib/report-evidence';
 import type { ThemeColors } from '@/lib/theme';
 
 const FONTS = {
@@ -69,35 +76,54 @@ function dayLabel(at: number): string {
 
 type Row = { kind: 'day'; key: string; label: string } | { kind: 'msg'; key: string; m: ChatMessage };
 
-function Bubble({ m, colors, partnerUserId }: { m: ChatMessage; colors: ThemeColors; partnerUserId: string }) {
+function Bubble({
+  m,
+  colors,
+  partnerUserId,
+  onLongPress,
+}: {
+  m: ChatMessage;
+  colors: ThemeColors;
+  partnerUserId: string;
+  onLongPress: (m: ChatMessage) => void;
+}) {
   const failed = m.mine && m.status === 'failed';
   return (
     <View style={[styles.bubbleRow, m.mine ? styles.mineRow : styles.theirsRow]} testID="message">
-      <View
-        style={[
-          styles.bubble,
-          m.mine
-            ? [styles.mine, { backgroundColor: colors.outgoingBubble }]
-            : [styles.theirs, { backgroundColor: colors.incomingBubble }],
-        ]}
+      <TouchableOpacity
+        activeOpacity={0.8}
+        onLongPress={() => onLongPress(m)}
+        delayLongPress={350}
+        style={styles.bubbleTouch}
       >
-        <Text style={[styles.text, { color: colors.text }]}>{m.text}</Text>
-        <View style={styles.meta}>
-          <Text style={[styles.time, { color: colors.textDim }]}>{clock(m.at)}</Text>
+        <View
+          style={[
+            styles.bubble,
+            m.mine
+              ? [styles.mine, { backgroundColor: colors.outgoingBubble }]
+              : [styles.theirs, { backgroundColor: colors.incomingBubble }],
+          ]}
+        >
+          <Text style={[styles.text, { color: colors.text }]}>{m.text}</Text>
+          <View style={styles.meta}>
+            <Text style={[styles.time, { color: colors.textDim }]}>{clock(m.at)}</Text>
+            {failed ? (
+              <TouchableOpacity
+                onPress={() => retryMessage(partnerUserId, m.id)}
+                hitSlop={10}
+                accessibilityLabel="Not sent. Tap to try again"
+              >
+                <MessageStatusIcon status="failed" size={12} />
+              </TouchableOpacity>
+            ) : m.mine ? (
+              <MessageStatusIcon status={m.status ?? 'sent'} size={12} />
+            ) : null}
+          </View>
           {failed ? (
-            <TouchableOpacity
-              onPress={() => retryMessage(partnerUserId, m.id)}
-              hitSlop={10}
-              accessibilityLabel="Not sent. Tap to try again"
-            >
-              <MessageStatusIcon status="failed" size={12} />
-            </TouchableOpacity>
-          ) : m.mine ? (
-            <MessageStatusIcon status={m.status ?? 'sent'} size={12} />
+            <Text style={[styles.failed, { color: colors.error }]}>Not sent. Tap the clock to try again.</Text>
           ) : null}
         </View>
-        {failed ? <Text style={[styles.failed, { color: colors.error }]}>Not sent. Tap the clock to try again.</Text> : null}
-      </View>
+      </TouchableOpacity>
     </View>
   );
 }
@@ -111,6 +137,99 @@ export default function ConversationScreen() {
   const [error, setError] = useState<string | null>(null);
   const title = chat?.name || name || 'Chat';
   const stub = getMessageCrypto().mode === 'stub';
+  // S4-C7: block / report need the other person's number, known from the contacts sync.
+  const phone = contactFor(chatId)?.e164 ?? null;
+  const [blocked, setBlocked] = useState(false);
+
+  useEffect(() => {
+    if (!phone) return;
+    let alive = true;
+    isBlocked(phone)
+      .then((b) => {
+        if (alive) setBlocked(b);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [phone]);
+
+  const needPhone = () =>
+    Alert.alert(
+      'Not available',
+      'Block and report work for people in your contacts. Add this number to your contacts first.',
+    );
+
+  const doBlock = useCallback(() => {
+    if (!phone) return needPhone();
+    Alert.alert(`Block ${title}?`, "Blocked contacts can't message you, and you can't message them.", [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Block',
+        style: 'destructive',
+        onPress: () => {
+          block(phone)
+            .then(() => setBlocked(true))
+            .catch(() => Alert.alert('Not blocked', 'Something went wrong. Try again.'));
+        },
+      },
+    ]);
+  }, [phone, title]);
+
+  const doUnblock = useCallback(() => {
+    if (!phone) return needPhone();
+    unblock(phone)
+      .then(() => setBlocked(false))
+      .catch(() => Alert.alert('Not unblocked', 'Something went wrong. Try again.'));
+  }, [phone]);
+
+  const doReport = useCallback(
+    (m: ChatMessage | undefined, alsoBlock: boolean) => {
+      if (!phone) return needPhone();
+      const evidence = m ? buildEvidence(chat?.messages ?? [], m.id, title, Date.now()) : [];
+      report(phone, evidence)
+        .then(() => (alsoBlock ? block(phone).then(() => setBlocked(true)) : undefined))
+        .then(() =>
+          Alert.alert(
+            'Report sent',
+            alsoBlock
+              ? `Thanks. Sealine's team will review it. ${title} is blocked.`
+              : "Thanks. Sealine's team will review it.",
+          ),
+        )
+        .catch(() => Alert.alert('Report not sent', 'Something went wrong. Try again.'));
+    },
+    [phone, title, chat?.messages],
+  );
+
+  const confirmReport = useCallback(
+    (m: ChatMessage | undefined) => {
+      Alert.alert(
+        `Report ${title}?`,
+        "The last messages of this chat (up to 20, from the last 7 days) are sent to Sealine's team. They are kept for 30 days.",
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Report', onPress: () => doReport(m, false) },
+          { text: 'Report and block', style: 'destructive', onPress: () => doReport(m, true) },
+        ],
+      );
+    },
+    [title, doReport],
+  );
+
+  const openMenu = () => {
+    const lastTheirs = [...(chat?.messages ?? [])].reverse().find((x) => !x.mine);
+    Alert.alert(title, undefined, [
+      blocked ? { text: 'Unblock', onPress: doUnblock } : { text: 'Block', style: 'destructive', onPress: doBlock },
+      { text: 'Report', onPress: () => confirmReport(lastTheirs ?? chat?.messages.at(-1)) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  const onLongPress = (m: ChatMessage) => {
+    if (m.mine) return;
+    confirmReport(m);
+  };
 
   // On screen: create the chat if it is new, clear its unread badge.
   useEffect(() => {
@@ -161,6 +280,9 @@ export default function ConversationScreen() {
             {stub ? 'Test mode: not encrypted yet' : 'End-to-end encrypted'}
           </Text>
         </View>
+        <TouchableOpacity onPress={openMenu} hitSlop={8} accessibilityLabel="More options">
+          <Ionicons name="ellipsis-vertical" size={20} color={colors.text} />
+        </TouchableOpacity>
       </View>
 
       {!online ? (
@@ -179,7 +301,7 @@ export default function ConversationScreen() {
             item.kind === 'day' ? (
               <Text style={[styles.day, { color: colors.textDim }]}>{item.label}</Text>
             ) : (
-              <Bubble m={item.m} colors={colors} partnerUserId={chatId} />
+              <Bubble m={item.m} colors={colors} partnerUserId={chatId} onLongPress={onLongPress} />
             )
           }
           ListEmptyComponent={
@@ -194,25 +316,35 @@ export default function ConversationScreen() {
           </Text>
         ) : null}
 
-        <View style={[styles.composer, { backgroundColor: colors.bg, borderTopColor: colors.border }]}>
-          <TextInput
-            style={[styles.input, { color: colors.text, backgroundColor: colors.inputBg }]}
-            placeholder="Message"
-            placeholderTextColor={colors.textDim}
-            value={draft}
-            onChangeText={setDraft}
-            multiline
-            accessibilityLabel={`Message ${title}`}
-          />
+        {blocked ? (
           <TouchableOpacity
-            style={[styles.send, { backgroundColor: colors.accent, opacity: !draft.trim() || over ? 0.4 : 1 }]}
-            onPress={send}
-            disabled={!draft.trim() || over}
-            accessibilityLabel="Send"
+            style={[styles.composer, styles.blockedBar, { backgroundColor: colors.bg, borderTopColor: colors.border }]}
+            onPress={doUnblock}
+            accessibilityRole="button"
           >
-            <Ionicons name="send" size={18} color="#fff" />
+            <Text style={[styles.blockedText, { color: colors.textDim }]}>You blocked {title}. Tap to unblock.</Text>
           </TouchableOpacity>
-        </View>
+        ) : (
+          <View style={[styles.composer, { backgroundColor: colors.bg, borderTopColor: colors.border }]}>
+            <TextInput
+              style={[styles.input, { color: colors.text, backgroundColor: colors.inputBg }]}
+              placeholder="Message"
+              placeholderTextColor={colors.textDim}
+              value={draft}
+              onChangeText={setDraft}
+              multiline
+              accessibilityLabel={`Message ${title}`}
+            />
+            <TouchableOpacity
+              style={[styles.send, { backgroundColor: colors.accent, opacity: !draft.trim() || over ? 0.4 : 1 }]}
+              onPress={send}
+              disabled={!draft.trim() || over}
+              accessibilityLabel="Send"
+            >
+              <Ionicons name="send" size={18} color="#fff" />
+            </TouchableOpacity>
+          </View>
+        )}
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -238,7 +370,10 @@ const styles = StyleSheet.create({
   bubbleRow: { flexDirection: 'row', marginVertical: 2 },
   mineRow: { justifyContent: 'flex-end' },
   theirsRow: { justifyContent: 'flex-start' },
-  bubble: { maxWidth: '80%', paddingHorizontal: 12, paddingTop: 8, paddingBottom: 6, borderRadius: 16 },
+  bubbleTouch: { maxWidth: '80%' },
+  blockedBar: { justifyContent: 'center', paddingVertical: 14 },
+  blockedText: { fontSize: 13, fontFamily: FONTS.body, textAlign: 'center' },
+  bubble: { maxWidth: '100%', paddingHorizontal: 12, paddingTop: 8, paddingBottom: 6, borderRadius: 16 },
   mine: { borderBottomRightRadius: 4 },
   theirs: { borderBottomLeftRadius: 4 },
   text: { fontSize: 15, fontFamily: FONTS.body, lineHeight: 20 },
