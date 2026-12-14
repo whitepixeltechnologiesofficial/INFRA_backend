@@ -235,7 +235,7 @@ Poll every 2 seconds:
 **Common errors:**
 
 - `503 VERIFICATION_UNAVAILABLE` → `SMS_GATEWAY_NUMBER` is not set on the backend.
-- `403 LEGAL_ACCEPTANCE_REQUIRED` → run `/accept-legal` for this number first.
+- `403 LEGAL_NOT_ACCEPTED` → run `/accept-legal` for this number first.
 - `429 RESEND_COOLDOWN_ACTIVE` / `LOCKED_OUT` → 30 s between two starts per number; a number locks for 30 s after 3 wrong-number SMS.
 
 ---

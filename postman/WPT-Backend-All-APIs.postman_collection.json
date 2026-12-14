@@ -76,7 +76,7 @@
               "port": "4000",
               "path": ["api", "v1", "onboarding", "verify", "start"]
             },
-            "description": "Starts reverse-SMS verification (S4-B1). Requires /accept-legal first. Returns verificationId + pollToken + smsText (\"SEALINE VERIFY <code>\") + gatewayNumber + expiresInSeconds. The user sends smsText from their own phone to gatewayNumber. Errors: 400 INVALID_PHONE / INVALID_PLATFORM, 403 LEGAL_ACCEPTANCE_REQUIRED, 429 RESEND_COOLDOWN_ACTIVE / LOCKED_OUT, 503 VERIFICATION_UNAVAILABLE (SMS_GATEWAY_NUMBER not set)."
+            "description": "Starts reverse-SMS verification (S4-B1). Requires /accept-legal first. Returns verificationId + pollToken + smsText (\"SEALINE VERIFY <code>\") + gatewayNumber + expiresInSeconds. The user sends smsText from their own phone to gatewayNumber. Errors: 400 INVALID_PHONE / INVALID_PLATFORM, 403 LEGAL_NOT_ACCEPTED, 429 RESEND_COOLDOWN_ACTIVE / LOCKED_OUT, 503 VERIFICATION_UNAVAILABLE (SMS_GATEWAY_NUMBER not set)."
           },
           "response": []
         },
