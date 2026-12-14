@@ -14,14 +14,30 @@ export type { MessageCrypto };
 /** Encrypt one 1:1 text message. Returns hex ciphertext for POST /relay/send. */
 export async function encryptText(recipientDeviceId: string, plaintext: string):
 Promise<string> {
-return getMessageCrypto().encryptForDevice({ recipientDeviceId, plaintext });
+  return getMessageCrypto().encryptForDevice({ recipientDeviceId, plaintext });
 }
 /** Decrypt one 1:1 message. Throws CryptoDecodeError when it cannot be read. */
 export async function decryptText(senderDeviceId: string, ciphertextHex: string):
 Promise<string> {
-return getMessageCrypto().decryptFromDevice({ senderDeviceId, ciphertextHex });
+  return getMessageCrypto().decryptFromDevice({ senderDeviceId, ciphertextHex });
 }
 /** "stub" until the security review switches on "signal". */
 export function cryptoMode(): MessageCrypto["mode"] {
-return getMessageCrypto().mode;
+  return getMessageCrypto().mode;
+}
+
+/** Dev-only check that the crypto package loads and round-trips in this browser. */
+export async function runCryptoSelfCheck(): Promise<boolean> {
+  try {
+    const crypto = getMessageCrypto();
+    const sample = "வணக்கம் 👋 hello";
+    const hex = await crypto.encryptForDevice({ recipientDeviceId: "self-check", plaintext: sample });
+    const back = await crypto.decryptFromDevice({ senderDeviceId: "self-check", ciphertextHex: hex });
+    const ok = back === sample;
+    console.log(ok ? `[crypto] self-check OK (mode=${crypto.mode})` : "[crypto] self-check FAILED: text changed");
+    return ok;
+  } catch (err) {
+    console.log("[crypto] self-check FAILED:", err instanceof Error ? err.message : String(err));
+    return false;
+  }
 }

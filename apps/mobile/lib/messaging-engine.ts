@@ -221,7 +221,7 @@ export function createMessagingEngine(deps: EngineDeps, store: ConversationStore
       try {
         text = await deps.decrypt(m.senderDeviceId, m.ciphertext);
       } catch {
-        text = "This message couldn't be decrypted.";
+        text = "Message can't be displayed";
       }
     }
     const created = m.createdAt ? Date.parse(m.createdAt) : NaN;
