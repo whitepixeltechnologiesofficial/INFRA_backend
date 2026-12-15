@@ -51,12 +51,12 @@
               "port": "4000",
               "path": ["api", "v1", "onboarding", "accept-legal"]
             },
-            "description": "Records user acceptance of Terms of Service, Privacy Policy, and 16+ age requirement. MUST complete before OTP verification. Returns {\"success\":true}."
+            "description": "Records user acceptance of Terms of Service, Privacy Policy, and 16+ age requirement. MUST complete before /onboarding/verify/start. Returns {\"success\":true}."
           },
           "response": []
         },
         {
-          "name": "Send OTP Code",
+          "name": "Start Phone Verification (reverse SMS)",
           "request": {
             "method": "POST",
             "header": [
@@ -67,21 +67,21 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"phoneNumber\": \"+12125551171\"\n}"
+              "raw": "{\n  \"phoneNumber\": \"+12125551171\",\n  \"platform\": \"android\"\n}"
             },
             "url": {
-              "raw": "http://localhost:4000/api/v1/onboarding/otp/send",
+              "raw": "http://localhost:4000/api/v1/onboarding/verify/start",
               "protocol": "http",
               "host": ["localhost"],
               "port": "4000",
-              "path": ["api", "v1", "onboarding", "otp", "send"]
+              "path": ["api", "v1", "onboarding", "verify", "start"]
             },
-            "description": "Generates a 6-digit OTP, stores its SHA-256 hash with 5-minute expiry, and delivers via Twilio or dev console ([SMS-DEV] OTP line in backend log). Rate limited to 3 per 60s per phone."
+            "description": "Starts reverse-SMS verification (S4-B1). Requires /accept-legal first. Returns verificationId + pollToken + smsText (\"SEALINE VERIFY <code>\") + gatewayNumber + expiresInSeconds. The user sends smsText from their own phone to gatewayNumber. Errors: 400 INVALID_PHONE / INVALID_PLATFORM, 403 LEGAL_NOT_ACCEPTED, 429 RESEND_COOLDOWN_ACTIVE / LOCKED_OUT, 503 VERIFICATION_UNAVAILABLE (SMS_GATEWAY_NUMBER not set)."
           },
           "response": []
         },
         {
-          "name": "Verify OTP & Handoff Session",
+          "name": "Check Phone Verification (poll)",
           "request": {
             "method": "POST",
             "header": [
@@ -92,16 +92,16 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"phoneNumber\": \"+12125551171\",\n  \"code\": \"123456\"\n}"
+              "raw": "{\n  \"verificationId\": \"<from verify/start>\",\n  \"pollToken\": \"<from verify/start>\"\n}"
             },
             "url": {
-              "raw": "http://localhost:4000/api/v1/onboarding/otp/verify",
+              "raw": "http://localhost:4000/api/v1/onboarding/verify/check",
               "protocol": "http",
               "host": ["localhost"],
               "port": "4000",
-              "path": ["api", "v1", "onboarding", "otp", "verify"]
+              "path": ["api", "v1", "onboarding", "verify", "check"]
             },
-            "description": "Verifies the 6-digit OTP with timing-safe comparison. On success creates/updates the user, opens a session, and returns accessToken + refreshToken + userId + sessionId with routing (chats|profile_setup)."
+            "description": "Poll every 2 s after the user sends the SMS. 200: waiting | wrong_number (+attemptsRemaining) | too_many_attempts (+secondsRemaining) | expired | success (routing, accessToken, refreshToken, userId, sessionId, deviceId). 404 NO_ACTIVE_VERIFICATION for an unknown id, wrong poll token, or an already-used verification."
           },
           "response": []
         },

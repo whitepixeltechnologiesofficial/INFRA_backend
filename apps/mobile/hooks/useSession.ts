@@ -11,8 +11,11 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { onboardingApi } from '@/api/onboardingApi';
+import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import { Platform, AppState, AppStateStatus } from 'react-native';
+import { clearLocalData } from '@/lib/local-data';
+import { unregisterPushToken } from '@/lib/push';
 
 const getDeviceName = (): string => {
   const platform = Platform.OS === 'ios' ? 'iPhone' : 'Android';
@@ -102,13 +105,14 @@ export const useSession = () => {
   };
 
   /**
-   * S4-B4 — Silent logout for an OLD device (PRD 5.2/5.3).
+   * §7.3 — Silent logout for an OLD device (PRD 5.2/5.3).
    * Used by the force_logout push AND by the resume-time check.
    * NO alert, NO message, NO navigation here: setting isAuthenticated to
    * false lets the AuthGate in app/_layout.tsx send the phone back to the
    * SPLASH screen by itself.
    */
   const silentLogout = async () => {
+    await clearLocalData(); // S4-C4: contacts (S4-C5: chats) of this account
     await SecureStore.deleteItemAsync('userId');
     await SecureStore.deleteItemAsync('deviceId');
     await SecureStore.deleteItemAsync('accessToken');
@@ -174,6 +178,8 @@ export const useSession = () => {
   };
 
   const logout = async () => {
+    await unregisterPushToken(); // S4-C8: before the tokens are deleted
+    await clearLocalData();
     await SecureStore.deleteItemAsync('userId');
     await SecureStore.deleteItemAsync('deviceId');
     await SecureStore.deleteItemAsync('accessToken');
@@ -184,6 +190,7 @@ export const useSession = () => {
     setDeviceId(null);
     setDisplayPhone(null);
     setSessionValid(false);
+    router.replace('/phone-entry');
   };
 
   /** Re-read SecureStore and re-validate — call after a login writes tokens. */

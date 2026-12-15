@@ -24,8 +24,20 @@ pnpm --filter @wpt/backend dev        (port 4000)
 Run migrations:
 
 ```
-pnpm --filter @wpt/backend exec tsx src/db/run-migrations.ts
+pnpm --filter @wpt/backend exec node scripts/db-rebuild-check.mjs
 ```
+
+That builds the whole schema from `src/db/migrations/*.sql` in name order in a
+throwaway local database (`wpt_rebuild_check`) and stops at the first bad file,
+so it never touches your working database. To migrate YOUR database, run the
+files in `src/db/migrations/` in name order against it — each one is written to
+be safe to run twice.
+
+There is no migration-tracking table: the schema is whatever was applied by
+hand. A partially migrated database therefore shows up as a 500 from an
+unrelated route, with the database naming the missing table or column in the
+backend log (for example `relation "pending_messages" does not exist` or
+`column "client_message_id" does not exist`). Re-run the migrations that add it.
 
 ## Environment variables (name → what it is → where the value comes from; NO real values)
 
@@ -52,7 +64,7 @@ pnpm --filter @wpt/backend exec tsx src/db/run-migrations.ts
 | `src/routes/admin.ts` | `/admin/login`, `/admin/me`, `/admin/reports` (S4-B8) |
 | `src/ws/offline-drain.ts` | Drains queued messages on socket connect (S4-B6) |
 | `src/db/schema.ts` | Drizzle schema (all tables) |
-| `src/db/run-migrations.ts` | Runs all `*.sql` in `src/db/migrations/` in order |
+| `scripts/db-rebuild-check.mjs` | Builds the whole schema from empty (all `src/db/migrations/*.sql`) in a throwaway local DB |
 | `src/db/create-dashboard-admin.ts` | Creates a dashboard admin (S4-B8) |
 | `src/utils/phone-hash.ts` | `phoneHash()`: the single place numbers are hashed |
 
