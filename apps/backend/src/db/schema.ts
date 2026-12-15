@@ -4,6 +4,7 @@ export { users, accountStatus } from "./users-schema.js";
 export { otpVerifications } from "./otp-verifications-schema.js";
 export { smsOutbox } from "./sms-outbox-schema.js";
 export { phoneVerifications } from "./phone-verifications-schema.js";
+export { deviceOtpVerifications } from "./device-otp-verifications-schema.js";
 export { blocks } from "./blocks-schema.js";
 export { reports, reportStatus, reportReasonCategory } from "./reports-schema.js";
 export { reportEvidence } from "./report-evidence-schema.js";

@@ -105,6 +105,29 @@ export type StartVerificationResult = {
 export type CheckVerificationParams = { verificationId: string; pollToken: string };
 export type { VerifyCheckResult as CheckVerificationResult } from '@/lib/verify-flow';
 
+// ── OTPmethod: backend + phone derive the same 6-digit code ──
+export type StartDeviceOtpParams = {
+  phoneNumber: string;
+  platform: 'ios' | 'android';
+};
+export type StartDeviceOtpResult = {
+  verificationId: string;
+  /** Random one-time value both sides hash with the phone number. */
+  challenge: string;
+  expiresInSeconds: number;
+};
+
+export type ConfirmDeviceOtpParams = { verificationId: string; otp: string };
+export type ConfirmDeviceOtpResult = {
+  status: 'success';
+  routing: 'chats' | 'profile_setup';
+  accessToken: string;
+  refreshToken: string;
+  userId: string;
+  sessionId: string;
+  deviceId: string;
+};
+
 export type CheckExistingUserParams = { phoneNumber: string };
 export type CheckExistingUserResult = { exists: boolean };
 
@@ -176,6 +199,16 @@ export const onboardingApi = {
   /** S4-C2: ask whether our SMS has arrived (called every 2 s). */
   async checkVerification({ verificationId, pollToken }: CheckVerificationParams): Promise<VerifyCheckResult> {
     return apiPost<VerifyCheckResult>('/verify/check', { verificationId, pollToken });
+  },
+
+  /** OTPmethod: get the one-time challenge the phone derives its code from. */
+  async startDeviceOtp({ phoneNumber, platform }: StartDeviceOtpParams): Promise<StartDeviceOtpResult> {
+    return apiPost<StartDeviceOtpResult>('/otp/start', { phoneNumber, platform });
+  },
+
+  /** OTPmethod: send the code the phone derived; the server compares it. */
+  async confirmDeviceOtp({ verificationId, otp }: ConfirmDeviceOtpParams): Promise<ConfirmDeviceOtpResult> {
+    return apiPost<ConfirmDeviceOtpResult>('/otp/confirm', { verificationId, otp });
   },
 
   async checkExistingUser({ phoneNumber }: CheckExistingUserParams): Promise<CheckExistingUserResult> {

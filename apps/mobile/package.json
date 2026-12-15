@@ -27,6 +27,7 @@
         "@wpt/crypto": "workspace:*",
         "expo": "~54.0.37",
         "expo-camera": "~17.0.10",
+        "expo-cellular": "~8.0.8",
         "expo-constants": "~18.0.14",
         "expo-contacts": "~15.0.11",
         "expo-crypto": "~15.0.9",
