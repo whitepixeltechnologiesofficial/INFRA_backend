@@ -249,7 +249,7 @@ text = await decryptText(m.senderDeviceId, m.ciphertext);
 } catch (err) {
 text =
 err instanceof CryptoDecodeError
-? "This message couldn't be decrypted."
+? "Message can't be displayed"
 : "This message couldn't be opened.";
 }
 }
