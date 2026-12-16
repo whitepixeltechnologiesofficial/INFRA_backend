@@ -1,20 +1,147 @@
+# ===================================================================
+# Team Beta — Monorepo .gitignore
+# pnpm workspace with apps/backend, apps/web, apps/mobile, packages/shared, packages/crypto
+# ===================================================================
+
+# -------------------------------------------------------------------
+# Dependencies
+# -------------------------------------------------------------------
 node_modules/
+.pnpm-store/
+
+# -------------------------------------------------------------------
+# Build outputs
+# -------------------------------------------------------------------
 dist/
 build/
-.next/
-.expo/
-.turbo/
-coverage/
 *.tsbuildinfo
 
+# Next.js (apps/web)
+.next/
+out/
+
+# Expo/React Native (apps/mobile)
+.expo/
+.expo-shared/
+android/app/build/
+android/app/.cxx/
+android/.gradle/
+android/local.properties
+android/gradle.properties
+ios/build/
+ios/Pods/
+ios/*.xcworkspace
+ios/*.xcodeproj/xcuserdata/
+ios/*.xcodeproj/project.xcworkspace/xcuserdata/
+apps/mobile/modules/
+
+# Turbo
+.turbo/
+
+# -------------------------------------------------------------------
+# Environment files (secrets) — .env.example is committed
+# -------------------------------------------------------------------
 .env
 .env.local
+.env.development.local
+.env.test.local
+.env.production.local
 .env.*.local
-!.env.example
-env/
-.DS_Store
-*.log
-JARVIS.md
 
+# Backend specific
+apps/backend/.env
+apps/backend/.env.local
+
+# Mobile specific
+apps/mobile/.env
+apps/mobile/.env.local
+
+# Web specific
+apps/web/.env
+apps/web/.env.local
+
+# -------------------------------------------------------------------
+# IDE & Editor
+# -------------------------------------------------------------------
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json.example
 .idea/
+*.swp
+*.swo
+*~
+.project
+.classpath
+.c9/
+*.launch
+.settings/
+*.sublime-workspace
+
+# -------------------------------------------------------------------
+# OS files
+# -------------------------------------------------------------------
 .DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# -------------------------------------------------------------------
+# Logs
+# -------------------------------------------------------------------
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# -------------------------------------------------------------------
+# Test & Coverage
+# -------------------------------------------------------------------
+coverage/
+.nyc_output/
+*.lcov
+
+# -------------------------------------------------------------------
+# TypeScript cache
+# -------------------------------------------------------------------
+*.tsbuildinfo
+
+# -------------------------------------------------------------------
+# Misc
+# -------------------------------------------------------------------
+*.pem
+.vercel
+.netlify
+*.tsbuildinfo
+.cache/
+.parcel-cache/
+.eslintcache
+.stylelintcache
+
+# -------------------------------------------------------------------
+# Supabase / Database (local dev)
+# -------------------------------------------------------------------
+supabase/.temp/
+supabase/db/*.sql
+supabase/db/*.dump
+
+# -------------------------------------------------------------------
+# Internal Sprint/Planning Documents (not part of project deliverables)
+# -------------------------------------------------------------------
+Sprint 4 - Helping Doc.md
+S4 - Final Guide.md
+S4 - C4 TO C9.md
+S4-B1.pdf
+S4-B2.pdf
+S4-B3.pdf
+S4-B4 TO B10.pdf
+MANUAL_TESTING_GUIDE.md
+
+# Postman collections (local testing only)
+postman/
+
+# -------------------------------------------------------------------
+# Keep these directories (empty dirs tracked via .gitkeep)
+# -------------------------------------------------------------------
+!.gitkeep
