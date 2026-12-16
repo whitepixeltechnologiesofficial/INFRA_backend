@@ -34,7 +34,7 @@ Copy `apps/backend/.env.example` to `apps/backend/.env`.
 | DASHBOARD_JWT_SECRET | Generate a separate strong admin-token signing secret |
 | CORS_ORIGIN | Allowed web origin; local default is http://localhost:3000 |
 | DATABASE_CA_CERT | Optional path to the database CA PEM certificate |
-| OTP_HMAC_SECRET | Generate a strong private HMAC secret |
+| OTP_HMAC_SECRET | Generate a strong private secret; it hashes the reverse-SMS code (old name, no OTP is used) |
 | DEBUG_ADMIN_TOKEN_SECRET | Local development/test debug endpoint secret; leave unset in deployed environments |
 | GLOBAL_SALT | Generate using `openssl rand -hex 32`; required for contact hashing |
 | SMS_GATEWAY_NUMBER | SMS Gateway phone number in E.164 format |
