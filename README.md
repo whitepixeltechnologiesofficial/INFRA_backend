@@ -42,7 +42,7 @@ Copy `apps/backend/.env.example` to `apps/backend/.env`.
 | ALLOW_DESTRUCTIVE_DB | Leave unset unless intentionally using a disposable local database |
 | ALLOW_DESTRUCTIVE_DB_REMOTE | Keep unset unless remote destructive access is explicitly approved |
 | REBUILD_ADMIN_URL | Optional local PostgreSQL admin URL for the database rebuild check |
-| SMOKE_BASE | Optional API base URL for the backend smoke-check script |
+
 
 Never reuse the same secret for JWT_SECRET and DASHBOARD_JWT_SECRET.
 Before starting the backend:
