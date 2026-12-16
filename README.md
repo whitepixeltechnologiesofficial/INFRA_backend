@@ -34,7 +34,7 @@ Copy `apps/backend/.env.example` to `apps/backend/.env`.
 | DASHBOARD_JWT_SECRET | Generate a separate strong admin-token signing secret |
 | CORS_ORIGIN | Allowed web origin; local default is http://localhost:3000 |
 | DATABASE_CA_CERT | Optional path to the database CA PEM certificate |
-| OTP_HMAC_SECRET | Generate a strong private HMAC secret |
+| OTP_HMAC_SECRET | Generate a strong private secret; it hashes the reverse-SMS code (old name, no OTP is used) |
 | DEBUG_ADMIN_TOKEN_SECRET | Local development/test debug endpoint secret; leave unset in deployed environments |
 | GLOBAL_SALT | Generate using `openssl rand -hex 32`; required for contact hashing |
 | SMS_GATEWAY_NUMBER | SMS Gateway phone number in E.164 format |
@@ -42,7 +42,7 @@ Copy `apps/backend/.env.example` to `apps/backend/.env`.
 | ALLOW_DESTRUCTIVE_DB | Leave unset unless intentionally using a disposable local database |
 | ALLOW_DESTRUCTIVE_DB_REMOTE | Keep unset unless remote destructive access is explicitly approved |
 | REBUILD_ADMIN_URL | Optional local PostgreSQL admin URL for the database rebuild check |
-| SMOKE_BASE | Optional API base URL for the backend smoke-check script |
+
 
 Never reuse the same secret for JWT_SECRET and DASHBOARD_JWT_SECRET.
 Before starting the backend:
