@@ -72,6 +72,10 @@ pnpm run lint        -> 0 errors (3 pre-existing mobile warnings)
 pnpm run test        -> all backend unit suites passed
 ```
 
+**Deployment note:** `029_dashboard_admin_token_version.sql` must be applied
+before deploying this code. It was applied to the local `wpt-pg` database for
+testing; it was **not** applied to Supabase.
+
 ## Residual risks / accepted limits
 
 - **8-hour token lifetime.** Revocation is immediate on sign-out, but a token
