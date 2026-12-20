@@ -2,13 +2,27 @@
 
 ## What this part does
 
-The HTTP and WebSocket API for Sealine (phone + web).
+The HTTP and live-connection (Socket.IO) server for the phone app and the web app.
 
-- **Reverse-SMS verification** (S4-B1): replaces OTP with a 4-digit code the user sends by SMS. The gateway receives the SMS and the backend verifies the code. No Twilio, no OTP entry.
-- **Web linking** (S4-B3, B4): QR code → `accountLinked` on socket. One browser per account. Session ends on `force_logout`, revoked socket, bad refresh token, or another tab logging out.
-- **Contact matching** (S4-B5): `POST /contacts/match` hashes phone numbers with `GLOBAL_SALT`; `contact_matches` table links phone contacts to registered users. `GET /contacts/synced` returns the matched names for Web's New Chat.
-- **Messaging relay** (S4-B6): `/relay/send` stores one ciphertext per device, pushes to online devices, queues for offline. `/relay/poll` fetches the queue. Statuses: sent → delivered → read.
-- **Admin Dashboard** (S4-B8): `/admin/login` (constant-time check), `/admin/me`, `/admin/reports`. 8-hour token in `sessionStorage`.
+- **Login by reverse SMS (S4-B1). There is no OTP.** The user's phone sends an SMS to our gateway phone. The server checks the code AND that the SMS came from the number the user typed.
+- **Web linking** by QR code, one browser per account (S4-B3, S4-B4).
+- **Contact matching** with hashed numbers (S4-B5).
+- **Message relay**: stores and forwards ciphertext, 4 message states, offline queue, groups up to 70 members.
+- **Block, report, moderation** and the read-only **Admin Dashboard** API (S4-B8).
+- **Push token registration** (S4-C8). Sending pushes is not built.
+
+### Reverse-SMS verification, step by step
+
+1. The app calls `POST /onboarding/accept-legal`, then `POST /onboarding/verify/start` with `{ phoneNumber, platform }`.
+2. The server answers `{ verificationId, pollToken, smsText, gatewayNumber, expiresInSeconds }`. `smsText` is `SEALINE VERIFY` plus an 8-character code.
+3. The app opens Messages with the text filled in. The user taps Send.
+4. The gateway phone ("SMS Gateway for Android" app) receives the SMS and calls `POST /webhooks/sms-gateway`, signed with `X-Signature` and `X-Timestamp`.
+5. The server checks the signature, the code and the sender's number.
+6. The app asks `POST /onboarding/verify/check` every 2 seconds and gets `waiting`, `wrong_number`, `too_many_attempts`, `expired` or `success` (with the login tokens).
+
+Limits: a code lives 10 minutes; 3 SMS from a wrong number lock the attempt for 30 seconds; 30 seconds between two starts for the same number. Only a hash of the code is stored.
+
+Gateway phone setup: Docmost page "Gateway phone runbook". RCS chats must be OFF on the gateway phone, because RCS messages never reach the gateway app.
 
 ## How to run it (exact commands)
 
@@ -17,96 +31,70 @@ From the repo root:
 ```
 pnpm install
 copy apps\backend\.env.example apps\backend\.env      (macOS/Linux: cp apps/backend/.env.example apps/backend/.env)
-# edit .env: DATABASE_URL, GLOBAL_SALT, CONTACT_HASH_SALT, SMS_GATEWAY_WEBHOOK_SECRET, JWT_SECRET
-pnpm --filter @wpt/backend dev        (port 4000)
+pnpm --filter @wpt/backend dev                        (port 4000)
 ```
 
-Run migrations:
+Fill in `apps/backend/.env` before the last command. Check it: http://localhost:4000/api/v1/health
+
+Build an empty LOCAL database (`wpt_rebuild_check`) from the migrations:
 
 ```
 pnpm --filter @wpt/backend exec node scripts/db-rebuild-check.mjs
 ```
 
-That builds the whole schema from `src/db/migrations/*.sql` in name order in a
-throwaway local database (`wpt_rebuild_check`) and stops at the first bad file,
-so it never touches your working database. To migrate YOUR database, run the
-files in `src/db/migrations/` in name order against it — each one is written to
-be safe to run twice.
+There is no migration-tracking table. For any other database, run the files in `src/db/migrations/` in name order; each is safe to run twice.
 
-There is no migration-tracking table: the schema is whatever was applied by
-hand. A partially migrated database therefore shows up as a 500 from an
-unrelated route, with the database naming the missing table or column in the
-backend log (for example `relation "pending_messages" does not exist` or
-`column "client_message_id" does not exist`). Re-run the migrations that add it.
-
-## Environment variables (name → what it is → where the value comes from; NO real values)
+## Environment variables (name — what it is — where the value comes from; NO real values)
 
 | Name | What it is | Where the value comes from |
 |---|---|---|
-| `DATABASE_URL` | Postgres connection string (local only for dev) | `postgresql://postgres:postgres@localhost:5432/sealine` locally |
-| `GLOBAL_SALT` | Salt for contact hashing (shared with phone & web) | Generate once, keep forever |
-| `CONTACT_HASH_SALT` | Legacy name; same as `GLOBAL_SALT` | Same as above |
-| `SMS_GATEWAY_WEBHOOK_SECRET` | Signs the gateway's webhook payloads | Generate once, same in gateway `.env` |
-| `JWT_SECRET` | Signs access/refresh tokens | Generate once, keep forever |
-| `API_VERSION` | API version prefix | `v1` |
-| `PORT` | HTTP port | `4000` |
+| `DATABASE_URL` | Postgres connection | Your local Postgres, or Supabase for the live server |
+| `JWT_SECRET` | Signs user login tokens | Generate a random 32-byte value |
+| `DASHBOARD_JWT_SECRET` | Signs admin login tokens | Generate a different random 32-byte value |
+| `OTP_HMAC_SECRET` | Hashes the reverse-SMS code (old name, no OTP is used) | Generate a different random 32-byte value |
+| `GLOBAL_SALT` | Hashes phone numbers for contact matching | Generate once, never change it; the mobile app needs the same value |
+| `SMS_GATEWAY_NUMBER` | The gateway phone's number, like `+91…` | The SIM in the gateway phone |
+| `SMS_GATEWAY_WEBHOOK_SECRET` | Checks that a webhook really came from our gateway | Gateway app: Settings › Webhooks › Signing Key |
+| `CORS_ORIGIN` | Web address allowed to call the server | `http://localhost:3000` locally |
+| `PORT` | Server port | `4000` |
+| `DATABASE_CA_CERT` | Optional certificate file for a remote database | Supabase |
 
-## Main files (path → one line each)
+Test-only switches (`ALLOW_DESTRUCTIVE_DB`, `REBUILD_ADMIN_URL`, `BASE_URL`, `DEBUG_ADMIN_TOKEN_SECRET`) are explained in `.env.example`. Leave them empty on the live server.
+
+## Main files (path — one line each)
 
 | Path | What it is |
 |---|---|
-| `src/app.ts` | Express app, mounts all routes, global error handler |
-| `src/routes/linking.ts` | `/linking/*`: QR code generation, link flow, logoff |
-| `src/routes/onboarding.ts` | `/onboarding/refresh`: 1-hour access token rotation |
-| `src/routes/profile.ts` | `/profile/get`: account name |
-| `src/routes/contacts.ts` | `/contacts/match`, `/contacts/synced` (S4-B5) |
-| `src/routes/relay.ts` | `/relay/send`, `/relay/poll`, `/relay/ack`, `/relay/status/*` (S4-B6) |
-| `src/routes/admin.ts` | `/admin/login`, `/admin/me`, `/admin/reports` (S4-B8) |
-| `src/ws/offline-drain.ts` | Drains queued messages on socket connect (S4-B6) |
-| `src/db/schema.ts` | Drizzle schema (all tables) |
-| `scripts/db-rebuild-check.mjs` | Builds the whole schema from empty (all `src/db/migrations/*.sql`) in a throwaway local DB |
-| `src/db/create-dashboard-admin.ts` | Creates a dashboard admin (S4-B8) |
-| `src/utils/phone-hash.ts` | `phoneHash()`: the single place numbers are hashed |
-
-## Key database tables (all in `src/db/schema.ts`)
-
-| Table | Purpose |
-|---|---|
-| `users` | Phone accounts: `phoneNumber`, `deviceId`, `accessTokenHash`, `refreshTokenHash` |
-| `contact_hashes` | Every phone number the user ever synced (hashed with `GLOBAL_SALT`) |
-| `contact_matches` | Links a hashed number → registered `userId` (S4-B5 migration 028) |
-| `pending_messages` | Outbox for relay (TAD §9.2) |
-| `devices` | Registered devices per user (for push) |
-
-## Tests (exact commands + what passing looks like)
-
-```
-pnpm run lint
-pnpm run typecheck
-pnpm run test
-```
-
-Passing: no errors. The test chain runs:
-1. `reverse-sms.test.ts` — verification flow
-2. `pool-guard.test.ts` — pool exhaustion
-3. `relay-limits.test.ts` — relay rate limits
-4. `otp-verify-response.test.ts` — response format
-5. `post-remediation.test.ts` — OTP remediation
-6. `phone-hash.test.ts` — `GLOBAL_SALT` invariance (format, libphonenumber, salt usage)
-7. `contacts.test.ts` — `/contacts/match` body checks (no DB)
-8. `admin-reports.test.ts` — `/admin/reports` filters & auth (no DB)
+| `src/app.ts` | Mounts every route |
+| `src/verification/reverse-sms.ts` | Reverse-SMS rules: code, sender check, webhook signature, limits |
+| `src/routes/onboarding.ts` | Legal acceptance, `verify/start`, `verify/check`, token refresh, new-phone login |
+| `src/routes/sms-gateway-webhook.ts` | Receives the SMS from the gateway phone |
+| `src/db/phone-verifications-schema.ts` | Table for verification attempts (migration 027) |
+| `src/routes/linking.ts` | Web linking by QR |
+| `src/routes/contacts.ts` | Contact matching |
+| `src/routes/relay.ts`, `relay-group.ts`, `message-status.ts` | Messages, groups, 4 states |
+| `src/routes/blocks.ts`, `reports.ts`, `moderation.ts`, `admin.ts` | Safety and Admin Dashboard |
+| `src/routes/push.ts` | Push token register / unregister |
+| `src/ws/` | Live connections and the offline queue |
+| `src/db/create-dashboard-admin.ts` | Creates an admin login |
 
 ## How it talks to the rest (APIs / sockets / packages it uses)
 
-REST: `/api/v1/*` → `src/app.ts` mounts `linking`, `onboarding`, `profile`, `contacts`, `relay`, `admin`.
+- REST: `/api/v1/…` with `onboarding`, `profile`, `contacts`, `relay`, `prekeys`, `linking`, `blocks`, `reports`, `moderation`, `push`, `admin`, `webhooks/sms-gateway`.
+- Socket.IO, path `/realtime`: `/linking` for the QR screen, default namespace for logged-in devices (`message`, `message_status`, `force_logout`).
+- Packages: `@wpt/shared` (limits, API version), `@wpt/crypto` (tests only; the server never decrypts).
 
-Socket.IO: `/realtime` with namespaces `/linking` and main (auth: token, userId, deviceId).
+## Tests (exact commands + what passing looks like)
 
-Packages:
-- `@wpt/shared` — `MAX_TEXT_LENGTH`, `API_VERSION`
-- `@wpt/crypto` — server never decrypts; it only stores and forwards ciphertext
+`pnpm run lint`, `pnpm run typecheck`, `pnpm run test` → no errors, `0 failed`.
 
-## Documentation pointers
+Reverse SMS end to end, backend running on a LOCAL database: `pnpm --filter @wpt/backend exec tsx src/verification/reverse-sms-e2e-test.ts` → `ALL 17 CHECKS PASSED`.
 
-- `apps/web/README.md` — the web app, its storage keys, the APIs it calls, the admin UI.
-- The S4-B9 Planka card comment — missed-call fallback research.
+All other tests: see `TESTING.md` in the repo root.
+
+## Not finished / known limits
+
+See `KNOWN_ISSUES.md`. The big ones for login:
+- One gateway phone: if it is off, nobody can log in, and no alarm is sent (W-12).
+- Users who cannot send an SMS have no other way in (W-10).
+- The old tables `otp_verifications` and `sms_outbox` are still in the database but nothing uses them (W-13).
