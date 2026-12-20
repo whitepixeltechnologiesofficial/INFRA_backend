@@ -74,6 +74,18 @@ export function adminMe(token: string): Promise<{ email: string; role: string }>
   return adminGet("/admin/me", token);
 }
 
+/**
+ * Revoke the token on the server. The browser token is cleared separately,
+ * so a network failure must not leave the admin signed in locally.
+ */
+export async function adminLogout(token: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/admin/logout`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw await readError(res);
+}
+
 export function adminReports(
   token: string,
   opts: { status: string | null; offset: number },

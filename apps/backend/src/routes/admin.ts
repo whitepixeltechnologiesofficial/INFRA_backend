@@ -16,19 +16,19 @@
  */
 
 import { Router, type Request, type Response } from "express";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { getDb } from "../db/index.js";
 import { dashboardAdmins } from "../db/dashboard-admins-schema.js";
 import { reports } from "../db/reports-schema.js";
-import { issueAdminToken, verifyAdminToken } from "../auth/jwt.js";
+import { issueAdminToken, verifyAdminSession } from "../auth/jwt.js";
 import { rateLimit } from "../middleware/rate-limit.js";
 
 const router: Router = Router();
 
 // S4-B8: compared against when the email is unknown, so "no such admin" and
 // "wrong password" take the same time (no email probing by timing).
-const DUMMY_HASH = bcrypt.hashSync("sealine-no-such-admin", 10);
+const DUMMY_HASH = bcrypt.hashSync("sealine-no-such-admin", 12);
 
 // ──────────────────────────────────────────────────
 // POST /admin/login
@@ -88,6 +88,7 @@ router.post(
         email: dashboardAdmins.email,
         role: dashboardAdmins.role,
         passwordHash: dashboardAdmins.passwordHash,
+        tokenVersion: dashboardAdmins.tokenVersion,
       })
       .from(dashboardAdmins)
       .where(eq(dashboardAdmins.email, email.toLowerCase().trim()))
@@ -105,7 +106,7 @@ router.post(
       return;
     }
 
-    const token = await issueAdminToken(admin.id, "8h");
+    const token = await issueAdminToken(admin.id, "8h", admin.tokenVersion);
 
     res.json({
       success: true,
@@ -137,7 +138,7 @@ router.get("/me", async (req: Request, res: Response) => {
   }
 
   try {
-    const { adminId } = await verifyAdminToken(header.slice(7));
+    const { adminId } = await verifyAdminSession(header.slice(7));
     const db = getDb();
     const [admin] = await db
       .select({ id: dashboardAdmins.id, email: dashboardAdmins.email, role: dashboardAdmins.role })
@@ -157,8 +158,48 @@ router.get("/me", async (req: Request, res: Response) => {
 });
 
 // ──────────────────────────────────────────────────
+// POST /admin/logout
+// Auth: Bearer admin token
+// 200 -> { success: true }
+// 401 -> { error: "MISSING_ADMIN_TOKEN" | "INVALID_ADMIN_TOKEN" }
+//
+// Sign-out must revoke the token on the server. Incrementing token_version
+// invalidates every admin token minted before this call, not just the one
+// held by the browser that signed out.
+// ──────────────────────────────────────────────────
+router.post("/logout", async (req: Request, res: Response) => {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith("Bearer ")) {
+    res.status(401).json({ error: "MISSING_ADMIN_TOKEN" });
+    return;
+  }
+
+  let adminId: string;
+  try {
+    ({ adminId } = await verifyAdminSession(header.slice(7)));
+  } catch {
+    res.status(401).json({ error: "INVALID_ADMIN_TOKEN" });
+    return;
+  }
+
+  try {
+    await getDb()
+      .update(dashboardAdmins)
+      .set({
+        tokenVersion: sql`${dashboardAdmins.tokenVersion} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(eq(dashboardAdmins.id, adminId));
+    res.json({ success: true });
+  } catch {
+    console.error("POST /admin/logout error");
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ──────────────────────────────────────────────────
 // S4-B8 — everything below needs a dashboard admin token whose admin
-// still exists (a deleted admin's token stops working at once, not after 8h).
+// still exists AND whose token version matches (sign-out revokes it at once).
 // ──────────────────────────────────────────────────
 async function requireDashboardAdmin(req: Request, res: Response, next: () => void): Promise<void> {
   const header = req.headers.authorization;
@@ -166,26 +207,11 @@ async function requireDashboardAdmin(req: Request, res: Response, next: () => vo
     res.status(401).json({ error: "MISSING_ADMIN_TOKEN" });
     return;
   }
-  let adminId: string;
   try {
-    ({ adminId } = await verifyAdminToken(header.slice(7)));
-  } catch {
-    res.status(401).json({ error: "INVALID_ADMIN_TOKEN" });
-    return;
-  }
-  try {
-    const [admin] = await getDb()
-      .select({ id: dashboardAdmins.id })
-      .from(dashboardAdmins)
-      .where(eq(dashboardAdmins.id, adminId))
-      .limit(1);
-    if (!admin) {
-      res.status(401).json({ error: "INVALID_ADMIN_TOKEN" });
-      return;
-    }
+    await verifyAdminSession(header.slice(7));
     next();
   } catch {
-    res.status(500).json({ error: "Internal server error" });
+    res.status(401).json({ error: "INVALID_ADMIN_TOKEN" });
   }
 }
 

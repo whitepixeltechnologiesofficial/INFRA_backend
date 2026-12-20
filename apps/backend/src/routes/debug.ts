@@ -167,14 +167,14 @@ router.get("/admin-token", requireDebugAdminToken, async (_req: Request, res: Re
   try {
     const db = getDb();
     const admins = await db.execute(
-      "SELECT id FROM dashboard_admins ORDER BY created_at ASC LIMIT 1",
+      "SELECT id, token_version FROM dashboard_admins ORDER BY created_at ASC LIMIT 1",
     );
-    const row = admins.rows?.[0] as { id?: string } | undefined;
+    const row = admins.rows?.[0] as { id?: string; token_version?: number } | undefined;
     if (!row?.id) {
       res.status(404).json({ error: "No dashboard_admin found" });
       return;
     }
-    const token = await issueAdminToken(row.id);
+    const token = await issueAdminToken(row.id, "8h", row.token_version ?? 0);
     res.json({ adminId: row.id, token });
 
   } catch {

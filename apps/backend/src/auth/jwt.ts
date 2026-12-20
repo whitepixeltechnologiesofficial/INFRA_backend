@@ -15,6 +15,9 @@
  */
 
 import { SignJWT, jwtVerify, type JWTPayload } from "jose";
+import { eq } from "drizzle-orm";
+import { getDb } from "../db/index.js";
+import { dashboardAdmins } from "../db/dashboard-admins-schema.js";
 import type { AccessTokenPayload, IssueAccessTokenParams } from "./types.js";
 
 /** Exactly 1 hour — bounds worst-case kill-switch latency (§7.1). */
@@ -179,10 +182,11 @@ function toAccessTokenPayload(raw: JWTPayload): AccessTokenPayload {
 export async function issueAdminToken(
   adminId: string,
   expiresIn: string = "8h",
+  tokenVersion: number = 0,
 ): Promise<string> {
   const secret = getAdminSecret();
 
-  const token = await new SignJWT({ adm: "admin" })
+  const token = await new SignJWT({ adm: "admin", ver: tokenVersion })
     .setProtectedHeader({ alg: "HS256", typ: "JWT" })
     .setSubject(adminId)
     .setIssuer(ISSUER)
@@ -195,7 +199,9 @@ export async function issueAdminToken(
 }
 
 /**
- * Verify an admin token. Returns the adminId (sub) on success.
+ * Verify an admin token. Returns the adminId (sub) and the token version on
+ * success. This only checks the JWT; use `verifyAdminSession` on routes so a
+ * signed-out token is also checked against the database.
  *
  * Two independent barriers reject an end-user access token presented
  * against a dashboard endpoint: the `aud` check, and the fact that it was
@@ -203,7 +209,7 @@ export async function issueAdminToken(
  */
 export async function verifyAdminToken(
   token: string,
-): Promise<{ adminId: string }> {
+): Promise<{ adminId: string; tokenVersion: number }> {
   const secret = getAdminSecret();
 
   const { payload } = await jwtVerify(token, secret, {
@@ -221,5 +227,31 @@ export async function verifyAdminToken(
     throw new Error("Admin token missing sub");
   }
 
-  return { adminId: sub };
+  const tokenVersion =
+    typeof payload.ver === "number" && Number.isInteger(payload.ver) ? payload.ver : 0;
+
+  return { adminId: sub, tokenVersion };
+}
+
+/**
+ * Verify an admin token AND that it has not been signed out.
+ *
+ * Sign-out increments `dashboard_admins.token_version`, so every token minted
+ * with the old version stops working immediately, even though the JWT itself
+ * would still pass its signature and expiry checks.
+ */
+export async function verifyAdminSession(token: string): Promise<{ adminId: string }> {
+  const { adminId, tokenVersion } = await verifyAdminToken(token);
+
+  const [admin] = await getDb()
+    .select({ tokenVersion: dashboardAdmins.tokenVersion })
+    .from(dashboardAdmins)
+    .where(eq(dashboardAdmins.id, adminId))
+    .limit(1);
+
+  if (!admin || admin.tokenVersion !== tokenVersion) {
+    throw new Error("Admin session revoked");
+  }
+
+  return { adminId };
 }

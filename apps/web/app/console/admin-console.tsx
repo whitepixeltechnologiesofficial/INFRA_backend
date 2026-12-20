@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState, type FormEvent, type JSX } from "reac
 import {
   AdminApiError,
   adminLogin,
+  adminLogout,
   adminMe,
   adminReports,
   clearAdminToken,
@@ -248,10 +249,16 @@ export function AdminConsole(): JSX.Element | null {
   }, []);
 
   const signOut = useCallback(() => {
+    // Revoke on the server first; clear locally even if the call fails.
+    if (token) {
+      void adminLogout(token).catch(() => {
+        /* the local token is cleared below regardless */
+      });
+    }
     clearAdminToken();
     setToken(null);
     setEmail("");
-  }, []);
+  }, [token]);
 
   if (token === undefined) return null;
   if (!token) {
