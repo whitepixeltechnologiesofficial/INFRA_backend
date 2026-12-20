@@ -59,6 +59,11 @@ moderation with new token (bad report): 404
 db token_version: 1
 ```
 
+`apps/web/scripts/admin-e2e.ts` against the same local backend:
+`11 passed, 0 failed` (wrong password, unknown email, user token rejected by
+audience, admin token accepted, read-only list with no evidence/message
+text/phone numbers, limit, `/admin/me`).
+
 Also run from the repo root:
 
 ```text
