@@ -113,4 +113,4 @@ See `KNOWN_ISSUES.md` (rows W-01 to W-11). The big ones:
 - Encryption is the STUB. Real Signal needs one ciphertext per recipient device.
 - Web shows only what this browser sent or received. It does not copy the phone's history, and messages the user sends from the phone do not appear on Web.
 - Groups, media, voice notes, reply, delete, typing indicator, block/report and settings are not on Web yet.
-- Admin Dashboard is read-only; Warn/Restrict/Ban/Dismiss are not on the screen. Dashboard login and moderation need the mandatory security review.
+- Admin Dashboard is read-only; Warn/Restrict/Ban/Dismiss are not on the screen. Dashboard login and moderation need the mandatory second sign-off; see `docs/S4-B8_ADMIN_SECURITY_REVIEW.md`.

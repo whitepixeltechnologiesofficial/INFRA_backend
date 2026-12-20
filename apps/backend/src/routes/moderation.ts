@@ -16,7 +16,7 @@ import { eq, sql } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { dashboardAdmins } from "../db/dashboard-admins-schema.js";
 import { reports } from "../db/reports-schema.js";
-import { verifyAdminToken } from "../auth/jwt.js";
+import { verifyAdminSession } from "../auth/jwt.js";
 
 const router: Router = Router();
 
@@ -39,7 +39,7 @@ const requireAdmin: AdminMiddleware = async (req, res, next) => {
 
   const token = header.slice(7);
   try {
-    const { adminId } = await verifyAdminToken(token);
+    const { adminId } = await verifyAdminSession(token);
     res.locals.auth = { sub: adminId, deviceId: "", sid: "" } as never;
     next();
   } catch {
