@@ -27,7 +27,7 @@ export type CallEnvelope = {
   ice?: string;
 };
 export type HistoryChat = { id: string; kind: "direct" | "group"; name: string; updatedAt: number; messages: HistoryMessage[] };
-export type HistoryMessage = Omit<MsgEnvelope, "t" | "chat" | "media"> & { mine: boolean; at: number; from?: string; status?: string; media?: Omit<WireMedia, "id" | "key"> };
+export type HistoryMessage = Omit<MsgEnvelope, "t" | "chat" | "media"> & { mine: boolean; at: number; from?: string; status?: string; /** Not read yet: the device it came from, for the read receipt. */ unread?: string; media?: Omit<WireMedia, "id" | "key"> };
 export type Envelope =
   | MsgEnvelope
   | CallEnvelope
@@ -109,6 +109,7 @@ function history(v: unknown): HistoryChat | null {
       id: x.id, kind: x.kind as HistoryMessage["kind"], text: x.text, at: x.at, mine: x.mine === true,
       ...(uuid(x.from) ? { from: x.from } : {}),
       ...(["sent", "delivered", "read"].includes(x.status as string) ? { status: x.status as string } : {}),
+      ...(uuid(x.unread) ? { unread: x.unread } : {}),
       ...(m ? { media: rest } : {}),
       ...(replyTo ? { replyTo } : {}),
     });

@@ -422,6 +422,11 @@ export class MessagingClient {
     for (const m of c.messages) if (m.media?.uri) await this.d.files.remove(m.media.uri).catch(() => undefined);
     this.store.removeChat(chatId);
   }
+  /** Empties a chat on this device but keeps it in the list (a group I am still in). */
+  async clearChat(chatId: string): Promise<void> {
+    for (const m of [...(this.store.chat(chatId)?.messages ?? [])]) await this.deleteForMe(m.id);
+    this.store.clearUnread(chatId);
+  }
   /** Mine only, any time, works offline (PRD 10.5). */
   async deleteForEveryone(messageId: string): Promise<void> {
     const f = this.store.message(messageId);
@@ -1299,6 +1304,7 @@ export class MessagingClient {
         const h = {
           id: m.id, kind: m.kind as MsgEnvelope["kind"], text: m.text, at: m.at, mine: m.mine,
           ...(m.senderUserId ? { from: m.senderUserId } : {}), ...(m.status ? { status: m.status } : {}),
+          ...(!m.mine && !m.readReported && m.senderDeviceId ? { unread: m.senderDeviceId } : {}),
           ...(m.media ? { media } : {}), ...(m.replyTo ? { replyTo: m.replyTo } : {}),
         };
         const n = JSON.stringify(h).length * 3;
@@ -1318,13 +1324,29 @@ export class MessagingClient {
       if (h.kind === "group" && !this.store.chat(h.id)) continue; // only groups I am in (syncGroups made them)
       if (h.kind === "direct") this.openDirect(h.id, h.name);
       for (const m of h.messages) {
-        const { status, media, from, ...rest } = m;
+        const { status, media, from, unread, ...rest } = m;
         this.store.add(h.id, {
-          ...rest, readReported: true, senderUserId: from ?? (m.mine ? this.d.userId : h.id),
+          ...rest, ...(unread ? { senderDeviceId: unread } : { readReported: true }), senderUserId: from ?? (m.mine ? this.d.userId : h.id),
           ...(status ? { status: status as MessageStatus } : {}),
           ...(media ? { media: { ...media, state: "gone" as const } } : {}),
-        }, false);
+        }, !!unread && !this.viewing(h.id));
       }
+      if (this.viewing(h.id)) this.markRead(h.id);
     }
   }
+}
+
+/**
+ * What goes along with a report (PRD 19.5, TAD 15.4): the last 20 messages of
+ * this chat, or those of the last 7 days, whichever is less. The user is told
+ * before sending. Files are named, never sent.
+ */
+export function reportEvidence(c: ChatWithMessages, nameOf: (id: string) => string, now = Date.now()): { content: string; createdAt: string }[] {
+  return c.messages
+    .filter((m) => m.kind !== "system" && m.kind !== "call" && !m.deleted && !m.waiting && m.at > now - 7 * DAY)
+    .slice(-20)
+    .map((m) => ({
+      content: `${m.mine ? "Reporter" : c.kind === "group" ? `Member (${nameOf(m.senderUserId ?? "")})` : "Reported account"}: ${m.kind === "text" ? m.text.slice(0, 3900) : `[${previewOf(m, nameOf)}]`}`,
+      createdAt: new Date(m.at).toISOString(),
+    }));
 }

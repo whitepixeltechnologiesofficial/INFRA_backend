@@ -11,7 +11,6 @@
 //   longer valid), it clears the stored session and tells the app, which then
 //   shows the QR screen (TAD §12.2).
 import { API_BASE } from "./config";
-import { clearAllChats } from "./chat-store";
 import { clearWebSession, loadWebSession, saveWebSession, type WebSession } from "./web-session";
 
 export class ApiError extends Error {
@@ -41,15 +40,32 @@ export function onSessionEnded(listener: Listener): () => void {
 
 /**
  * Forget the session on this browser and tell the app to show the QR screen.
- * S4-B5: also wipes this browser's chats (shared computers).
+ * web-root.tsx then also wipes this browser's chats and keys (shared computers).
  */
 export function endSession(): void {
   clearWebSession();
-  clearAllChats();
   for (const listener of [...endedListeners]) listener();
 }
 
 let refreshing: Promise<WebSession | null> | null = null;
+
+/**
+ * If the answer to a refresh gets lost, the same refresh is repeated with the
+ * same id, and the server knows it is us and not a thief. Kept until the new
+ * tokens are saved.
+ */
+const ATTEMPT_KEY = "sealine.refreshAttempt.v1";
+function attemptId(refreshToken: string): string {
+  try {
+    const [token, id] = (window.localStorage.getItem(ATTEMPT_KEY) ?? "").split("|");
+    if (token === refreshToken.slice(0, 12) && id) return id;
+    const fresh = crypto.randomUUID();
+    window.localStorage.setItem(ATTEMPT_KEY, `${refreshToken.slice(0, 12)}|${fresh}`);
+    return fresh;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
 
 async function doRefresh(stale: WebSession): Promise<WebSession | null> {
   const current = loadWebSession();
@@ -63,7 +79,7 @@ async function doRefresh(stale: WebSession): Promise<WebSession | null> {
     res = await fetch(`${API_BASE}/onboarding/refresh`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken: current.refreshToken }),
+      body: JSON.stringify({ refreshToken: current.refreshToken, attemptId: attemptId(current.refreshToken) }),
     });
   } catch {
     return current; // offline: keep the session, the next call tries again
@@ -113,14 +129,14 @@ export async function refreshSession(stale: WebSession): Promise<WebSession | nu
   return result;
 }
 
-async function send(path: string, session: WebSession, body: unknown): Promise<Response> {
+async function send(method: "POST" | "GET", path: string, session: WebSession, body: unknown): Promise<Response> {
   return fetch(`${API_BASE}${path}`, {
-    method: "POST",
+    method,
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${session.accessToken}`,
     },
-    body: JSON.stringify(body ?? {}),
+    ...(method === "POST" ? { body: JSON.stringify(body ?? {}) } : {}),
   });
 }
 
@@ -128,20 +144,23 @@ async function send(path: string, session: WebSession, body: unknown): Promise<R
  * POST to the backend as this browser, e.g. apiPost("/relay/send", {...}).
  * Throws ApiError for any non-2xx answer. Network errors are thrown as-is.
  */
-export async function apiPost<T>(path: string, body: unknown = {}): Promise<T> {
+export const apiPost = <T>(path: string, body: unknown = {}): Promise<T> => request<T>("POST", path, body);
+export const apiGet = <T>(path: string): Promise<T> => request<T>("GET", path, null);
+
+async function request<T>(method: "POST" | "GET", path: string, body: unknown): Promise<T> {
   let session = loadWebSession();
   if (!session) {
     endSession();
     throw new ApiError(401, "NO_SESSION", null);
   }
 
-  let res = await send(path, session, body);
+  let res = await send(method, path, session, body);
   if (res.status === 401) {
     const next = await refreshSession(session);
     if (!next) throw new ApiError(401, "SESSION_ENDED", null);
     if (next.accessToken !== session.accessToken) {
       session = next;
-      res = await send(path, session, body);
+      res = await send(method, path, session, body);
     }
   }
 

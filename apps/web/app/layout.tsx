@@ -1,25 +1,28 @@
-// S4-B2 — Root layout for Sealine Web (Next.js app router).
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { JSX, ReactNode } from "react";
+import { APP_NAME } from "@wpt/shared";
+// Fonts come from our own server: no request tells Google who uses the app.
+import "@fontsource/inter/latin-400.css";
+import "@fontsource/inter/latin-500.css";
+import "@fontsource/inter/latin-600.css";
+import "@fontsource/space-grotesk/latin-500.css";
+import "@fontsource/space-grotesk/latin-600.css";
+import "@fontsource/space-grotesk/latin-700.css";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-500.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Sealine Web",
-  description: "Sealine on the web — link this browser from your phone and message from your desk.",
+  title: `${APP_NAME} Web`,
+  description: `${APP_NAME} on the web. Link this browser from your phone.`,
+  icons: { icon: "/icon.svg" },
 };
+export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#0b0f14" };
 
 export default function RootLayout({ children }: { children: ReactNode }): JSX.Element {
   return (
     <html lang="en">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap"
-          rel="stylesheet"
-        />
-      </head>
-      <body>{children}</body>
+      <body suppressHydrationWarning>{children}</body>
     </html>
   );
 }

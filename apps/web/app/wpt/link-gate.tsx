@@ -1,6 +1,6 @@
 "use client";
 
-// S4-B3 — The screen a browser sees before it is linked to a phone.
+// The screen a browser sees before it is linked to a phone.
 //
 // 1. Make a random linking token and a QR code for it.
 // 2. Register the token on the backend's "/linking" socket channel (BE-6.1).
@@ -14,7 +14,11 @@ import QRCode from "qrcode";
 import { io } from "socket.io-client";
 import { BACKEND_URL, SOCKET_PATH } from "../lib/config";
 import { LINK_TOKEN_TTL_MS, generateLinkToken, linkQrText } from "../lib/link-code";
-import { getOrCreateWebIdentityPublicKey, saveWebSession, type WebSession } from "../lib/web-session";
+import { openBrowserStorage } from "@wpt/messaging/idb";
+import { SignalEngine } from "@wpt/crypto";
+import { APP_NAME } from "@wpt/shared";
+import { STORAGE } from "../lib/client";
+import { saveWebSession, type WebSession } from "../lib/web-session";
 import { LinkingScreen } from "./linking-screen";
 import { Seal } from "./seal";
 import { Icon } from "./icons";
@@ -22,7 +26,7 @@ import { Icon } from "./icons";
 /** Refresh a little before the backend's 60 s expiry so the shown QR is always valid. */
 const REFRESH_AFTER_MS = LINK_TOKEN_TTL_MS - 5_000;
 
-type GateStatus = "connecting" | "ready" | "linking" | "offline";
+type GateStatus = "connecting" | "ready" | "linking" | "offline" | "storage";
 
 function isLinkedPayload(v: unknown): v is WebSession {
   const p = v as Partial<WebSession> | null;
@@ -34,6 +38,25 @@ function isLinkedPayload(v: unknown): v is WebSession {
     typeof p.deviceId === "string" &&
     typeof p.sessionId === "string"
   );
+}
+
+/**
+ * This browser's own encryption identity (TAD 8.6): made here, the private
+ * half never leaves the browser's encrypted storage. Always a new one: what an
+ * earlier account left behind is removed first.
+ */
+let identity: Promise<{ identityPublicKey: string; signingPublicKey: string }> | null = null;
+function browserIdentity(): NonNullable<typeof identity> {
+  identity ??= (async () => {
+    await (await openBrowserStorage(STORAGE)).destroy();
+    const store = await openBrowserStorage(STORAGE);
+    const refuse = () => Promise.reject(new Error("not linked"));
+    const id = await new SignalEngine({ storage: store.kv, transport: { upload: refuse, countOneTimePreKeys: refuse, fetchBundle: refuse } }).publicIdentity();
+    store.close();
+    return { identityPublicKey: id.identityKey, signingPublicKey: id.signingPublicKey };
+  })();
+  identity.catch(() => (identity = null));
+  return identity;
 }
 
 export function LinkGate({ onLinked }: { onLinked: (session: WebSession) => void }): JSX.Element {
@@ -49,7 +72,8 @@ export function LinkGate({ onLinked }: { onLinked: (session: WebSession) => void
   useEffect(() => {
     let finished = false;
     const token = generateLinkToken();
-    const identityPublicKey = getOrCreateWebIdentityPublicKey();
+    // Asked for on every connect below; the keys are made once.
+    const keys = browserIdentity();
     setStatus("connecting");
     setQrDataUrl(null);
     setDeadline(Date.now() + REFRESH_AFTER_MS);
@@ -70,19 +94,19 @@ export function LinkGate({ onLinked }: { onLinked: (session: WebSession) => void
       path: SOCKET_PATH,
       transports: ["websocket"],
       reconnection: true,
+      forceNew: true,
     });
 
     // "connect" also fires after every reconnect: register again with the SAME
     // token (the backend allows that within the TTL and re-sends a finished link).
     socket.on("connect", () => {
-      socket.emit(
-        "register",
-        { token, identityPublicKey },
-        (ack?: { ok: boolean; error?: string }) => {
-          if (finished) return;
-          setStatus(ack?.ok ? "ready" : "offline");
-        },
-      );
+      keys
+        .then((k) =>
+          socket.emit("register", { token, ...k }, (ack?: { ok: boolean; error?: string }) => {
+            if (!finished) setStatus(ack?.ok ? "ready" : "offline");
+          }),
+        )
+        .catch(() => !finished && setStatus("storage"));
     });
 
     socket.on("connect_error", () => {
@@ -100,6 +124,7 @@ export function LinkGate({ onLinked }: { onLinked: (session: WebSession) => void
         sessionId: payload.sessionId,
       };
       saveWebSession(session);
+      identity = null; // the next link makes new keys
       setStatus("linking");
       socket.disconnect();
       // Show "Phone approved" briefly, then open the app.
@@ -138,17 +163,17 @@ export function LinkGate({ onLinked }: { onLinked: (session: WebSession) => void
           <Seal />
         </div>
         <h1 id="link-title" className="linking-title">
-          Use Sealine on this computer
+          Use {APP_NAME} on this computer
         </h1>
-        <p className="linking-sub">Link this browser from your phone.</p>
+        <p className="linking-sub">Link this browser from your phone. You need the phone app first; there is no sign-up here.</p>
         <div className="linking-steps">
           <div className="linking-step">
             <Icon name="phone" size={18} />
-            Open Sealine on your phone
+            Open {APP_NAME} on your phone
           </div>
           <div className="linking-step">
             <Icon name="settings" size={18} />
-            Go to Settings › Scan QR Code
+            Go to Settings › Linked devices
           </div>
           <div className="linking-step">
             <Icon name="qr" size={18} />
@@ -165,9 +190,11 @@ export function LinkGate({ onLinked }: { onLinked: (session: WebSession) => void
             marginTop: 20,
           }}
         >
-          {status === "offline" ? (
+          {status === "storage" ? (
+            <div className="linking-step is-pending" role="alert">This browser blocks storage. Turn off private mode, then reload.</div>
+          ) : status === "offline" ? (
             <div className="linking-step is-pending" role="alert">
-              Can&apos;t reach Sealine right now.{" "}
+              Can&apos;t reach {APP_NAME} right now.{" "}
               <button type="button" onClick={regenerate} style={{ textDecoration: "underline" }}>
                 Try again
               </button>
@@ -176,7 +203,7 @@ export function LinkGate({ onLinked }: { onLinked: (session: WebSession) => void
             <>
               <img
                 src={qrDataUrl}
-                alt="Sealine linking QR code"
+                alt="Linking code"
                 width={260}
                 height={260}
                 style={{ borderRadius: 12, background: "#fff", padding: 8 }}

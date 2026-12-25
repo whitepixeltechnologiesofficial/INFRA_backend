@@ -14,7 +14,6 @@ export type WebSession = {
 };
 
 export const SESSION_KEY = "sealine.webSession.v1";
-const IDENTITY_KEY = "sealine.webIdentity.v1";
 
 function isWebSession(v: unknown): v is WebSession {
   const s = v as Partial<WebSession> | null;
@@ -53,32 +52,4 @@ export function clearWebSession(): void {
   } catch {
     /* ignore */
   }
-}
-
-/**
- * The public identity key Web registers when linking.
- *
- * STUB until the real encryption engine is switched on after the security
- * review: a random placeholder, NOT a real key. Kept in storage so a re-link
- * reuses it (TAD §8.6). The real engine will replace this with an X25519/Ed25519
- * key pair stored in IndexedDB (TAD §8.7).
- */
-export function getOrCreateWebIdentityPublicKey(): string {
-  try {
-    const existing = window.localStorage.getItem(IDENTITY_KEY);
-    if (existing) return existing;
-  } catch {
-    /* fall through */
-  }
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  let hex = "";
-  for (const b of bytes) hex += b.toString(16).padStart(2, "0");
-  const key = `webstub_${hex}`;
-  try {
-    window.localStorage.setItem(IDENTITY_KEY, key);
-  } catch {
-    /* ignore */
-  }
-  return key;
 }
