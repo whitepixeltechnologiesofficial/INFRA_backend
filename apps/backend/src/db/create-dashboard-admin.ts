@@ -13,7 +13,7 @@
  */
 import "dotenv/config"; // reads apps/backend/.env
 import bcrypt from "bcryptjs";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { getDb } from "./index.js";
 import { dashboardAdmins } from "./dashboard-admins-schema.js";
 
@@ -35,12 +35,15 @@ async function main(): Promise<void> {
   if (existing) {
     await db
       .update(dashboardAdmins)
-      .set({ passwordHash, updatedAt: new Date() })
+      .set({ passwordHash, tokenVersion: sql`${dashboardAdmins.tokenVersion} + 1`, updatedAt: new Date() })
       .where(eq(dashboardAdmins.id, existing.id));
     console.log(`Password reset for ${email}.`);
   } else {
-    await db.insert(dashboardAdmins).values({ email, passwordHash, role: "admin" });
-    console.log(`Admin created: ${email}.`);
+    // The first account is the Dashboard Owner (PRD 6): the only one who can add others.
+    const [owner] = await db.select({ id: dashboardAdmins.id }).from(dashboardAdmins).where(eq(dashboardAdmins.role, "owner")).limit(1);
+    const role = owner ? "admin" : "owner";
+    await db.insert(dashboardAdmins).values({ email, passwordHash, role });
+    console.log(`${role === "owner" ? "Dashboard OWNER" : "Admin"} created: ${email}.`);
   }
 }
 

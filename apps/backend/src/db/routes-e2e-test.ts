@@ -1,6 +1,6 @@
 /**
  * S4-A3 — End-to-end test of the backend routes that had no e2e test yet:
- *   onboarding (check-existing-user, refresh, session/check, login/handoff),
+ *   onboarding (refresh, session/check),
  *   profile, blocks, reports, moderation, linking (scan/logoff).
  * (Relay, message status, groups, prekeys and X3DH already have their own
  *  e2e tests in src/db/*-e2e-test.ts.)
@@ -126,17 +126,13 @@ async function main() {
   const phoneA = randomIndianMobile();
   const phoneB = randomIndianMobile();
 
+  // Both routes were removed for launch: one told strangers who is registered.
   let r = await call("/onboarding/check-existing-user", { phoneNumber: phoneA });
-  check("check-existing-user: new number -> exists false", r.status === 200 && r.json.exists === false, r);
-  r = await call("/onboarding/check-existing-user", { phoneNumber: "123" });
-  check("check-existing-user: bad number -> 400", r.status === 400, r);
+  check("check-existing-user is gone (no account probing)", r.status === 404, r);
 
   const A = await login(phoneA);
   const B = await login(phoneB);
   check("reverse-SMS login creates new users (profile_setup)", A.routing === "profile_setup" && B.routing === "profile_setup");
-
-  r = await call("/onboarding/check-existing-user", { phoneNumber: phoneA });
-  check("check-existing-user: after login -> exists true", r.json?.exists === true, r);
 
   r = await call("/onboarding/session/check", { deviceId: A.deviceId }, A.accessToken);
   check("session/check: own device -> isValid true", r.status === 200 && r.json.isValid === true, r);
@@ -157,7 +153,7 @@ async function main() {
 
   // Reuse detection revokes the family, so log A in again for the rest.
   const A2 = await login(phoneA);
-  check("existing user logs in again -> routing chats", A2.routing === "chats", A2.routing);
+  check("sign-up that stopped before the name -> profile_setup again", A2.routing === "profile_setup" && A2.userId === A.userId, A2.routing);
   void rotated;
 
   r = await call("/onboarding/session/check", { deviceId: A.deviceId }, A2.accessToken);
@@ -166,14 +162,6 @@ async function main() {
     r.status === 401 || (r.status === 200 && r.json.isValid === false),
     r,
   );
-
-  r = await call("/onboarding/login/handoff", { refreshToken: A2.refreshToken });
-  check("login/handoff: missing deviceInfo -> 400", r.status === 400, r);
-  r = await call("/onboarding/login/handoff", {
-    refreshToken: "not-a-real-token",
-    deviceInfo: { deviceId: randomUUID(), deviceName: "Test", platform: "ios" },
-  });
-  check("login/handoff: bad refresh token -> 401", r.status === 401, r);
 
   // ── Profile ─────────────────────────────────────────────────
   console.log("\nprofile");
@@ -249,12 +237,12 @@ async function main() {
   check("user token -> 401", r.status === 401, r);
   const ghostAdmin = await issueAdminToken(randomUUID());
   r = await call("/moderation/warn", { reportId }, ghostAdmin);
-  check("token for an unknown admin -> 404 ADMIN_NOT_FOUND", r.status === 404, r);
+  check("token for an unknown admin -> 401", r.status === 401, r);
 
   const adminId = randomUUID();
   await db.query(
     `INSERT INTO dashboard_admins (id, email, password_hash, role, is_test_account)
-     VALUES ($1, $2, 'not-a-real-hash', 'admin', true)`,
+     VALUES ($1, $2, 'not-a-real-hash', 'admin', false)`,
     [adminId, `a3-${adminId}@test.invalid`],
   );
   const adminToken = await issueAdminToken(adminId);

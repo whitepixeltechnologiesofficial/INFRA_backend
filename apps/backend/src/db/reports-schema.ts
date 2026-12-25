@@ -61,6 +61,8 @@ export const reports = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    /** Optional words from the reporter (max 500 characters). */
+    reasonDetail: text("reason_detail"),
     evidenceExpiresAt: timestamp("evidence_expires_at", {
       withTimezone: true,
     }).notNull(),

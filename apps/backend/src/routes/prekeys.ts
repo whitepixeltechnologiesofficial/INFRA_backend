@@ -29,9 +29,36 @@ import { getDb } from "../db/index.js";
 import { devices } from "../db/devices-schema.js";
 import { signedPrekeys, oneTimePrekeys } from "../db/prekeys-schema.js";
 import { requireAuth } from "../middleware/auth.js";
+import { rateLimit } from "../middleware/rate-limit.js";
+import { readyDevices } from "../services/directory.js";
+import { uuidList } from "./helpers.js";
 
 const router: Router = Router();
 router.use(requireAuth);
+
+// Every bundle uses up one of the other device's one-time keys, so asking is limited.
+const bundleLimit = rateLimit({
+  maxRequests: 200,
+  windowMs: 60_000,
+  keyFn: (req) => `prekey-bundle:${req.res?.locals.auth?.sub ?? req.ip ?? "unknown"}`,
+});
+
+// POST /prekeys/devices { userIds: string[] (1..100) }
+// 200 -> { devices: { deviceId, userId, type }[] }   live devices that can receive encrypted messages
+router.post("/devices", async (req: Request, res: Response) => {
+  try {
+    const ids = uuidList((req.body as { userIds?: unknown } | null)?.userIds, 100);
+    if (!ids) {
+      res.status(400).json({ error: "INVALID_USER_IDS" });
+      return;
+    }
+    const rows = await readyDevices(ids);
+    res.json({ devices: rows.map((d) => ({ deviceId: d.id, userId: d.userId, type: d.type })) });
+  } catch {
+    console.error("POST /prekeys/devices error");
+    res.status(500).json({ error: "INTERNAL_ERROR" });
+  }
+});
 
 // PLACEHOLDERS from the ENC-4.1 notes (Tech Arch 8.3): batches of 100,
 // replenish below 20. Confirm against the TAD.
@@ -282,7 +309,7 @@ router.get("/count", async (_req: Request, res: Response) => {
 });
 
 // GET /prekeys/bundle/:deviceId
-router.get("/bundle/:deviceId", async (req: Request, res: Response) => {
+router.get("/bundle/:deviceId", bundleLimit, async (req: Request, res: Response) => {
   try {
     const targetId = String(req.params.deviceId);
     if (!UUID_RE.test(targetId)) {

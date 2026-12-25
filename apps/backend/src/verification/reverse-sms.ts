@@ -46,9 +46,14 @@ export function generateVerifyCode(): string {
   return code;
 }
 
-/** The exact SMS text the app pre-fills. */
+/**
+ * The exact SMS text the app pre-fills. The warning is part of the security:
+ * somebody could send a victim a link that opens Messages with THEIR code in
+ * it, and a sent SMS would log the attacker in. Fits in one SMS (160).
+ */
+export const VERIFY_SMS_WARNING = "Send only if YOU are signing in now. Never send this for someone else.";
 export function buildVerifySmsText(code: string): string {
-  return `${VERIFY_SMS_PREFIX} ${code}`;
+  return `${VERIFY_SMS_PREFIX} ${code}\n${VERIFY_SMS_WARNING}`;
 }
 
 /**

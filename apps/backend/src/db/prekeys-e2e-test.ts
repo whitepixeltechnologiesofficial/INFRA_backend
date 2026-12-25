@@ -24,7 +24,7 @@ import {
 import type { AddressInfo } from "node:net";
 import { createPool } from "./pool.js";
 import { createApp } from "../app.js";
-import { issueAccessToken } from "../auth/jwt.js";
+import { liveAccessToken } from "./test-session.js";
 
 
 // ── tiny test harness ──
@@ -141,7 +141,7 @@ async function main() {
         [deviceId, userId, `pf_${deviceId}`],
       );
       deviceIds.push(deviceId);
-      const token = await issueAccessToken({ userId, deviceId, sessionId: randomUUID() });
+      const token = await liveAccessToken({ userId, deviceId, sessionId: randomUUID() });
       return { userId, deviceId, token };
     };
     const alice = await makeUser();

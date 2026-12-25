@@ -12,7 +12,7 @@
  * insert). This prevents duplicate accounts for the same number.
  */
 
-import { pgTable, pgEnum, uuid, varchar, text, timestamp, index, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, pgEnum, uuid, varchar, text, timestamp, boolean, index, uniqueIndex } from "drizzle-orm/pg-core";
 
 /** Architecture §6.1 — moderation state of an account (migration 022). */
 export const accountStatus = pgEnum("account_status", ["active", "warned", "restricted", "banned"]);
@@ -23,8 +23,8 @@ export const users = pgTable(
     /** Primary key — UUID (Architecture §6.1). */
     id: uuid("id").primaryKey().defaultRandom(),
 
-    /** Phone number in E.164 format — unique across all users. */
-    phoneNumber: varchar("phone_number", { length: 20 }).notNull(),
+    /** Phone number in E.164 format — unique across all users. NULL = deleted account. */
+    phoneNumber: varchar("phone_number", { length: 20 }),
 
     /** Display name — set during profile setup. */
     name: varchar("name", { length: 100 }).notNull().default(""),
@@ -37,6 +37,18 @@ export const users = pgTable(
 
     /** Moderation state — active unless a moderator acts (§6.1). */
     accountStatus: accountStatus("account_status").notNull().default("active"),
+
+    /** PRD 5.11 — false hides online / last seen, in both directions. */
+    presenceVisible: boolean("presence_visible").notNull().default(true),
+
+    /** PRD 17.4 — false = no push for this account at all. */
+    globalNotificationsEnabled: boolean("global_notifications_enabled").notNull().default(true),
+
+    /** Last time a device of this account was in use ("last seen"). */
+    lastActiveAt: timestamp("last_active_at", { withTimezone: true }),
+
+    /** TAD 6.10 — set when the account was deleted; the profile fields are cleared. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
 
     /** Row creation time. */
     createdAt: timestamp("created_at", { withTimezone: true })

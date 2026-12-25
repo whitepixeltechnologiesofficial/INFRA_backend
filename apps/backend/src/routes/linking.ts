@@ -36,7 +36,6 @@ import { randomUUID } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { devices } from "../db/devices-schema.js";
-import { sessions } from "../db/sessions-schema.js";
 import { issueAccessToken, issueRefreshToken, revokeSession } from "../auth/index.js";
 import { requireAuth } from "../middleware/auth.js";
 import { rateLimit } from "../middleware/rate-limit.js";
@@ -46,7 +45,7 @@ import {
   pushLinkedPayload,
   isPlausibleLinkingToken,
 } from "../ws/linking-registry.js";
-import { pushForceLogoutToDevice, disconnectDevice } from "../ws/socket-registry.js";
+import { endDevices, kick } from "../services/accounts.js";
 
 const router: Router = Router();
 
@@ -108,24 +107,8 @@ router.post(
           )
           .limit(1);
 
-        if (existingWeb) {
-          await tx
-            .update(devices)
-            .set({ revokedAt: new Date() })
-            .where(eq(devices.id, existingWeb.id));
-
-          // Only the WEB session is revoked here — never the phone's.
-          await tx
-            .update(sessions)
-            .set({ revokedAt: new Date() })
-            .where(
-              and(
-                eq(sessions.userId, userId),
-                eq(sessions.deviceId, existingWeb.id),
-                isNull(sessions.revokedAt),
-              ),
-            );
-        }
+        // Its sessions, push token and waiting messages end with it. Never the phone's.
+        if (existingWeb) await endDevices(tx, userId, { onlyDeviceId: existingWeb.id });
 
         const newDeviceId = randomUUID();
         await tx.insert(devices).values({
@@ -174,10 +157,7 @@ router.post(
       // Kick the PREVIOUS browser only — never the phone, never any
       // other device. This is the one-Web-session-per-account decision
       // (27 Sep, Samson): notify then hard-close its socket.
-      if (result.oldWebDeviceId) {
-        pushForceLogoutToDevice(userId, result.oldWebDeviceId);
-        disconnectDevice(userId, result.oldWebDeviceId);
-      }
+      if (result.oldWebDeviceId) kick(userId, [result.oldWebDeviceId]);
 
       res.json({ ok: true, linked: true, deviceId: result.newDeviceId });
     } catch (err) {
@@ -223,18 +203,9 @@ router.post("/logoff", requireAuth, async (req: Request, res: Response) => {
       return;
     }
 
-    if (!device.revokedAt) {
-      await db
-        .update(devices)
-        .set({ revokedAt: new Date() })
-        .where(eq(devices.id, deviceId));
-    }
-
+    await db.transaction((tx) => endDevices(tx, userId, { onlyDeviceId: deviceId }));
     await revokeSession(sessionId);
-
-    // "Closes its socket" — an event alone isn't enough if the client
-    // is unresponsive; force-close the live connection server-side.
-    disconnectDevice(userId, deviceId);
+    kick(userId, [deviceId]); // also closes the live connection from the server side
 
     res.json({ ok: true });
   } catch (err) {

@@ -26,9 +26,12 @@ import { contactMatches } from "../db/contact-matches-schema.js";
 import { users } from "../db/users-schema.js";
 import { requireAuth } from "../middleware/auth.js";
 import { rateLimit } from "../middleware/rate-limit.js";
+import { LIMITS, hitDurable, limitFor, tooMany } from "../services/limits.js";
 const router: Router = Router();
 router.use(requireAuth);
 export const MAX_HASHES_PER_REQUEST = 1000;
+/** 10 syncs of up to 5,000 numbers (5 requests of 1,000 each). */
+const MATCH_BATCHES_PER_HOUR = LIMITS.contactSyncPerHour * 5;
 const HASH_RE = /^[0-9a-f]{64}$/;
 /** Valid body: 1..1000 lowercase SHA-256 hex strings. Returns them de-duplicated,
 or null. */
@@ -59,7 +62,16 @@ strings`,
 });
 return;
 }
+// TAD 17.2: 10 address-book syncs an hour. One typed number is a lookup, not a sync:
+// 60 an hour. Both survive a restart. Restricted accounts get 20%.
 const db = getDb();
+const [me] = await db.select({ status: users.accountStatus }).from(users).where(eq(users.id, authUserId)).limit(1);
+const single = hashes.length === 1;
+const max = limitFor(single ? 60 : MATCH_BATCHES_PER_HOUR, me?.status === "restricted");
+if (await hitDurable(single ? "contact_lookup" : "contact_sync", authUserId, max, 3600)) {
+tooMany(res, "Too many contact lookups. Please try again later.");
+return;
+}
 const rows = await db
 .select({ phoneHash: contactHashes.phoneHash, userId: users.id, name:
 users.name })

@@ -19,6 +19,7 @@
 import type { Request, Response } from "express";
 import { and, eq, sql } from "drizzle-orm";
 import { getDb } from "../db/index.js";
+import { noteGatewayAlive } from "../services/gateway-monitor.js";
 import { phoneVerifications } from "../db/phone-verifications-schema.js";
 import {
   VERIFY_LOCKOUT_MS,
@@ -63,6 +64,10 @@ export async function smsGatewayWebhook(req: Request, res: Response): Promise<vo
       res.status(200).json({ ok: true, ignored: "bad_json" });
       return;
     }
+
+    // Anything correctly signed proves the gateway phone is alive (KNOWN ISSUE W-12:
+    // services/gateway-monitor.ts raises the alarm when this stops).
+    await noteGatewayAlive(event.event === "sms:received");
 
     if (event.event !== "sms:received") {
       res.status(200).json({ ok: true, ignored: "event" });

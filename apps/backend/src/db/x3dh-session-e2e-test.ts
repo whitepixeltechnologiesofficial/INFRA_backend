@@ -23,7 +23,7 @@ import { randomUUID, randomInt } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
 import { createApp } from "../app.js";
-import { issueAccessToken } from "../auth/jwt.js";
+import { liveAccessToken } from "./test-session.js";
 
 // If this import fails to resolve, check packages/crypto/package.json's
 // "exports"/"main" field — there may be no barrel file, in which case use
@@ -111,7 +111,7 @@ let json: any = null;
         [deviceId, userId, `pf_${deviceId}`],
       );
       deviceIds.push(deviceId);
-      const token = await issueAccessToken({ userId, deviceId, sessionId: randomUUID() });
+      const token = await liveAccessToken({ userId, deviceId, sessionId: randomUUID() });
       return { userId, deviceId, token };
     };
 

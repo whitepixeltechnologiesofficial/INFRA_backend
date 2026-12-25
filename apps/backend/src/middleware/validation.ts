@@ -19,7 +19,18 @@ export function isValidE164(phone: string): boolean {
 /** Maximum lengths for profile fields. */
 export const MAX_NAME_LENGTH = 100;
 export const MAX_ABOUT_LENGTH = 500;
-export const MAX_PHOTO_LENGTH = 2048;
+/**
+ * A profile photo is a small JPEG/PNG/WebP inside the profile (data URI). The
+ * old limit of 2,048 characters cut every real photo in half. 256 x 256 px is
+ * about 20 KB; 80,000 characters = 60 KB.
+ */
+export const MAX_PHOTO_LENGTH = 80_000;
+const PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+/** The photo unchanged, null to remove it, or undefined when it is not acceptable. */
+export function parsePhoto(v: unknown): string | null | undefined {
+  if (v === null || v === "") return null;
+  return typeof v === "string" && v.length <= MAX_PHOTO_LENGTH && PHOTO_RE.test(v) ? v : undefined;
+}
 
 /**
  * Strip potentially dangerous HTML/script tags from a string.

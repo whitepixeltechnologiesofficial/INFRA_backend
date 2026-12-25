@@ -12,31 +12,31 @@
  *   - Phone numbers validated against E.164 format
  *   - Rate limiting per phone and per IP on start and check
  *   - session/check requires valid JWT (prevents session enumeration)
- *   - login/handoff requires valid refresh token (prevents account takeover)
+ *   - banned numbers and numbers in the 48-hour cooldown are refused
  */
 
 import { Router, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
-import { eq, and, isNull, lt, desc } from "drizzle-orm";
+import { eq, and, lt, desc } from "drizzle-orm";
 import {
   recordLegalAcceptance,
   requireLegalAcceptance,
   LegalAcceptanceRequiredError,
   issueAccessToken,
   issueRefreshToken,
-  validateRefreshToken,
 
   rotateRefreshToken,
   CURRENT_LEGAL_VERSION,
 
 } from "../auth/index.js";
-import { getDb } from "../db/index.js";
+import { getDb, type AppDbLike } from "../db/index.js";
 import { sessions } from "../db/sessions-schema.js";
 import { users } from "../db/users-schema.js";
 import { devices } from "../db/devices-schema.js";
 import { phoneVerifications } from "../db/phone-verifications-schema.js";
 import { contactHashes } from "../db/contact-hashes-schema.js";
-import { pushForceLogout } from "../ws/socket-registry.js";
+import { phoneReuseCooldowns } from "../db/phone-reuse-cooldowns-schema.js";
+import { endDevices, kick } from "../services/accounts.js";
 import { requireAuth } from "../middleware/auth.js";
 import { rateLimit } from "../middleware/rate-limit.js";
 import { phoneHash } from "../utils/phone-hash.js";
@@ -112,123 +112,106 @@ function callerIpKey(prefix: string) {
   return (req: Request) => `${prefix}:ip:${req.ip ?? req.socket.remoteAddress ?? "unknown"}`;
 }
 
+/** Why a verified number may still not get in. */
+class LoginRefused extends Error {
+  constructor(readonly code: "ACCOUNT_BANNED" | "NUMBER_COOLDOWN", readonly secondsRemaining = 0) {
+    super(code);
+  }
+}
+
+/** PRD 6 (ban) and TAD 6.9 (48 hours after deleting an account). Null = fine. */
+async function loginRefusal(db: AppDbLike, phoneNumber: string): Promise<LoginRefused | null> {
+  const [u] = await db
+    .select({ status: users.accountStatus })
+    .from(users)
+    .where(eq(users.phoneNumber, phoneNumber))
+    .limit(1);
+  if (u) return u.status === "banned" ? new LoginRefused("ACCOUNT_BANNED") : null;
+  const [c] = await db
+    .select({ until: phoneReuseCooldowns.cooldownUntil })
+    .from(phoneReuseCooldowns)
+    .where(eq(phoneReuseCooldowns.phoneHash, phoneHash(phoneNumber)))
+    .limit(1);
+  const left = c ? Math.ceil((c.until.getTime() - Date.now()) / 1000) : 0;
+  return left > 0 ? new LoginRefused("NUMBER_COOLDOWN", left) : null;
+}
+
 /**
- * LOGIN-3.4 + §7.3 — Atomic new-device handoff transaction.
+ * LOGIN-3.4 + TAD 7.3 — new-device handoff, one transaction:
+ * collect the verification exactly once, find or create the account, END every
+ * other device (old phone AND Web: device rows, sessions, queued messages),
+ * add this phone, issue its tokens. After the commit the old devices are told.
  *
- * Called by:
- *   - POST /verify/check  (reverse-SMS success path, S4-B1)
- *   - POST /login/handoff (new-device login, requires valid refresh token)
+ * Everything is in one transaction on purpose: if anything fails, the
+ * verification stays usable and the app's next check simply tries again.
  */
 async function executeHandoffTransaction({
-  userId,
+  verificationId,
   deviceId,
   phoneNumber,
-  platform = "android",
+  platform,
 }: {
-  userId: string;
+  verificationId: string;
   deviceId: string;
-  phoneNumber?: string;
-  /** S4-B1: the real platform of the phone (was always "android" before). */
-  platform?: "android" | "ios";
-}): Promise<{
-  sessionId: string;
-  accessToken: string;
-  refreshToken: string;
-  revokedCount: number;
-  userId: string;
-  routing?: "chats" | "profile_setup";
-}> {
+  phoneNumber: string;
+  platform: "android" | "ios";
+}) {
   const db = getDb();
-
   const result = await db.transaction(async (tx) => {
-    let routing: "chats" | "profile_setup" | undefined;
-
-    if (phoneNumber) {
-      const [, [existingUser]] = await Promise.all([
-        // S4-B1: the verification is finished — remove its rows (privacy).
-        tx
-          .delete(phoneVerifications)
-          .where(eq(phoneVerifications.phoneNumber, phoneNumber)),
-        tx
-          .select({ id: users.id })
-          .from(users)
-          .where(eq(users.phoneNumber, phoneNumber))
-          .limit(1),
-      ]);
-
-      if (existingUser) {
-        userId = existingUser.id;
-        routing = "chats";
-      } else {
-        // New user registration — create user + contact_hashes row in same transaction (Tech Arch §14.4)
-        userId = randomUUID();
-        const hash = phoneHash(phoneNumber);
-
-        await Promise.all([
-          tx.insert(users).values({
-            id: userId,
-            phoneNumber,
-            name: "",
-          }),
-          tx.insert(contactHashes).values({
-            phoneHash: hash,
-            userId,
-          }),
-        ]);
-
-        routing = "profile_setup";
-      }
-    }
-
-    // Ensure a matching device row exists so relay/send (pending_messages
-    // sender_device_id uuid FK) works with the device id minted for this session.
+    // Two parallel checks: the row lock lets one win, the other finds nothing.
+    const claimed = await tx
+      .delete(phoneVerifications)
+      .where(and(eq(phoneVerifications.id, verificationId), eq(phoneVerifications.status, "verified")))
+      .returning({ id: phoneVerifications.id });
+    if (claimed.length === 0) return null;
     await tx
-      .insert(devices)
-      .values({
-        id: deviceId,
-        userId,
-        deviceType: "phone",
-        platform,
-        identityPublicKey: `pf_${deviceId}`,
-      })
-      .onConflictDoNothing();
+      .delete(phoneVerifications)
+      .where(and(eq(phoneVerifications.phoneNumber, phoneNumber), eq(phoneVerifications.purpose, "login")));
 
-    const revokeResult = await tx
-      .update(sessions)
-      .set({ revokedAt: new Date() })
-      .where(
-        and(
-          eq(sessions.userId, userId),
-          isNull(sessions.revokedAt),
-        ),
-      );
-    const revokedCount = revokeResult.rowCount ?? 0;
+    const refusal = await loginRefusal(tx, phoneNumber);
+    if (refusal) throw refusal;
 
-    const { refreshToken, sessionId } = await issueRefreshToken({
+    let routing: "chats" | "profile_setup" = "chats";
+    const [existing] = await tx
+      .select({ id: users.id, name: users.name })
+      .from(users)
+      .where(eq(users.phoneNumber, phoneNumber))
+      .for("update")
+      .limit(1);
+    let userId = existing?.id;
+    if (!userId) {
+      // New account + its contact hash together (TAD 14.4).
+      userId = randomUUID();
+      await tx.insert(users).values({ id: userId, phoneNumber, name: "" });
+      await tx.insert(contactHashes).values({ phoneHash: phoneHash(phoneNumber), userId });
+    }
+    // Also when an earlier sign-up stopped before the name was given.
+    if (!existing?.name) routing = "profile_setup";
+
+    const ended = await endDevices(tx, userId, {});
+    await tx.insert(devices).values({
+      id: deviceId,
       userId,
-      deviceId,
-
-      db: tx,
-
+      deviceType: "phone",
+      platform,
+      identityPublicKey: `pf_${deviceId}`, // replaced when the app uploads its keys
     });
-    const accessToken = await issueAccessToken({
-      userId,
-      deviceId,
-      sessionId,
-    });
-
-    return { sessionId, accessToken, refreshToken, revokedCount, userId, routing };
+    const { refreshToken, sessionId } = await issueRefreshToken({ userId, deviceId, db: tx });
+    const accessToken = await issueAccessToken({ userId, deviceId, sessionId });
+    return { sessionId, accessToken, refreshToken, userId, routing, ended };
   });
-
-  pushForceLogout(userId, deviceId);
-
+  if (result) kick(result.userId, result.ended);
   return result;
 }
 
 // ──────────────────────────────────────────────────
 // POST /onboarding/accept-legal
 // ──────────────────────────────────────────────────
-router.post("/accept-legal", async (req: Request, res: Response) => {
+router.post("/accept-legal", rateLimit({
+  maxRequests: 20,
+  windowMs: 60_000,
+  keyFn: callerIpKey("accept-legal"),
+}), async (req: Request, res: Response) => {
   try {
     const { phoneNumber: rawPhoneNumber } = req.body as { phoneNumber?: string };
 
@@ -315,6 +298,12 @@ router.post(
       const db = getDb();
       const now = new Date();
 
+      const refusal = await loginRefusal(db, phoneNumber);
+      if (refusal) {
+        res.status(403).json({ error: refusal.code, secondsRemaining: refusal.secondsRemaining });
+        return;
+      }
+
       // Housekeeping: rows expired more than an hour ago are useless.
       await db
         .delete(phoneVerifications)
@@ -327,7 +316,7 @@ router.post(
           lockedUntil: phoneVerifications.lockedUntil,
         })
         .from(phoneVerifications)
-        .where(eq(phoneVerifications.phoneNumber, phoneNumber))
+        .where(and(eq(phoneVerifications.phoneNumber, phoneNumber), eq(phoneVerifications.purpose, "login")))
         .orderBy(desc(phoneVerifications.createdAt))
         .limit(1);
 
@@ -361,7 +350,7 @@ router.post(
       await db.transaction(async (tx) => {
         await tx
           .delete(phoneVerifications)
-          .where(eq(phoneVerifications.phoneNumber, phoneNumber));
+          .where(and(eq(phoneVerifications.phoneNumber, phoneNumber), eq(phoneVerifications.purpose, "login")));
         await tx.insert(phoneVerifications).values({
           id: verificationId,
           phoneNumber,
@@ -448,7 +437,7 @@ router.post(
         .limit(1);
 
       // Same answer for "no such row" and "wrong token" — nothing to learn by guessing.
-      if (!row || !hexEqual(row.pollTokenHash, hashPollToken(pollToken))) {
+      if (!row || row.purpose !== "login" || !hexEqual(row.pollTokenHash, hashPollToken(pollToken))) {
         res.status(404).json({ error: "NO_ACTIVE_VERIFICATION" });
         return;
       }
@@ -490,29 +479,21 @@ router.post(
         return;
       }
 
-      // status === "verified": claim it exactly once (two parallel checks -> only one wins).
-      const claimed = await db
-        .update(phoneVerifications)
-        .set({ status: "consumed" })
-        .where(and(eq(phoneVerifications.id, row.id), eq(phoneVerifications.status, "verified")))
-        .returning({ id: phoneVerifications.id });
-
-      if (claimed.length === 0) {
-        res.status(404).json({ error: "NO_ACTIVE_VERIFICATION" });
-        return;
-      }
-
       const deviceId = randomUUID();
       const result = await executeHandoffTransaction({
-        userId: "",
+        verificationId: row.id,
         deviceId,
         phoneNumber: row.phoneNumber,
         platform: row.platform === "ios" ? "ios" : "android",
       });
+      if (!result) {
+        res.status(404).json({ error: "NO_ACTIVE_VERIFICATION" });
+        return;
+      }
 
       res.json(
         buildOtpVerifySuccessResponse({
-          routing: result.routing!,
+          routing: result.routing,
           accessToken: result.accessToken,
           refreshToken: result.refreshToken,
           userId: result.userId,
@@ -520,49 +501,16 @@ router.post(
           deviceId,
         }),
       );
-    } catch {
+    } catch (err) {
+      if (err instanceof LoginRefused) {
+        res.status(403).json({ error: err.code, secondsRemaining: err.secondsRemaining });
+        return;
+      }
       console.error("POST /verify/check error");
       res.status(500).json({ error: "Internal server error" });
     }
   },
 );
-
-// ──────────────────────────────────────────────────
-// POST /onboarding/check-existing-user
-// Returns boolean only (no userId) to prevent enumeration
-// ──────────────────────────────────────────────────
-router.post("/check-existing-user", async (req: Request, res: Response) => {
-  try {
-    const { phoneNumber: rawPhoneNumber } = req.body as { phoneNumber?: string };
-
-    if (!rawPhoneNumber || typeof rawPhoneNumber !== "string") {
-      res.status(400).json({ error: "phoneNumber is required" });
-      return;
-    }
-
-    const phoneNumber = normalizePhoneNumber(rawPhoneNumber);
-
-    if (!phoneNumber) {
-      res.status(400).json({ error: "INVALID_PHONE" });
-      return;
-    }
-
-    const db = getDb();
-    const [existingUser] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.phoneNumber, phoneNumber))
-      .limit(1);
-
-    // Only return boolean — never leak userId here
-    res.json({ exists: !!existingUser });
-
-  } catch {
-
-    console.error("POST /check-existing-user error");
-    res.status(500).json({ error: "Internal server error" });
-  }
-});
 
 // ──────────────────────────────────────────────────
 // POST /onboarding/refresh
@@ -575,18 +523,25 @@ router.post("/check-existing-user", async (req: Request, res: Response) => {
 // must persist it and discard the old one, or their next refresh will
 // be classified as reuse and log them out.
 // ──────────────────────────────────────────────────
-router.post("/refresh", async (req: Request, res: Response) => {
+router.post("/refresh", rateLimit({
+  maxRequests: 60,
+  windowMs: 60_000,
+  keyFn: callerIpKey("refresh"),
+}), async (req: Request, res: Response) => {
   try {
-    const { refreshToken: presentedToken } = req.body as {
-      refreshToken?: string;
+    const { refreshToken: presentedToken, attemptId } = req.body as {
+      refreshToken?: unknown;
+      /** Optional random id: lets the app repeat a refresh whose answer was lost. */
+      attemptId?: unknown;
     };
 
-    if (!presentedToken) {
+    if (typeof presentedToken !== "string" || !presentedToken || presentedToken.length > 200) {
       res.status(400).json({ error: "refreshToken is required" });
       return;
     }
+    const attempt = typeof attemptId === "string" && /^[A-Za-z0-9_-]{16,100}$/.test(attemptId) ? attemptId : undefined;
 
-    const result = await rotateRefreshToken(presentedToken);
+    const result = await rotateRefreshToken(presentedToken, undefined, attempt);
 
     if (result.status === "reuse_detected") {
       console.error(
@@ -615,68 +570,6 @@ router.post("/refresh", async (req: Request, res: Response) => {
   } catch {
 
     console.error("POST /refresh error");
-    res.status(500).json({ error: "Internal server error" });
-  }
-});
-
-// ──────────────────────────────────────────────────
-// POST /onboarding/login/handoff
-//
-// SECURITY: Requires a valid refresh token proving the caller owns
-// the account. Without this, anyone could mint tokens for any userId.
-// ──────────────────────────────────────────────────
-router.post("/login/handoff", async (req: Request, res: Response) => {
-  try {
-    const { refreshToken: presentedToken, deviceInfo } = req.body as {
-      refreshToken?: string;
-      deviceInfo?: { deviceId: string; deviceName: string; platform: string };
-    };
-
-    if (!presentedToken || !deviceInfo) {
-      res.status(400).json({
-        error: "refreshToken and deviceInfo are required",
-      });
-      return;
-    }
-
-    if (!deviceInfo.deviceId || !deviceInfo.deviceName || !deviceInfo.platform) {
-      res.status(400).json({ error: "deviceInfo must include deviceId, deviceName, and platform" });
-      return;
-    }
-
-    // devices.id is a uuid column — coerce arbitrary client device ids to a
-    // uuid so the handoff can bind relay/send (FK on pending_messages.sender_device_id).
-    const clientDeviceId = deviceInfo.deviceId;
-    const deviceId =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientDeviceId)
-        ? clientDeviceId
-        : randomUUID();
-
-    // Validate the refresh token — proves the caller owns this account
-    const session = await validateRefreshToken(presentedToken);
-    if (!session) {
-      res.status(401).json({ error: "INVALID_REFRESH_TOKEN" });
-      return;
-    }
-
-    const handoff = await executeHandoffTransaction({
-      userId: session.userId,
-      deviceId,
-      platform: deviceInfo.platform === "ios" ? "ios" : "android",
-    });
-
-    res.json({
-      success: true,
-      sessionId: handoff.sessionId,
-      accessToken: handoff.accessToken,
-      refreshToken: handoff.refreshToken,
-      message: `You're now logged in here on ${deviceInfo.deviceName}`,
-      previousDevicesLoggedOut: handoff.revokedCount,
-    });
-
-  } catch {
-
-    console.error("POST /login/handoff error");
     res.status(500).json({ error: "Internal server error" });
   }
 });

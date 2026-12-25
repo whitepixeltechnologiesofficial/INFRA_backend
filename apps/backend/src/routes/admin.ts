@@ -16,11 +16,15 @@
  */
 
 import { Router, type Request, type Response } from "express";
-import { desc, eq, sql } from "drizzle-orm";
+import { createHash, randomBytes } from "node:crypto";
+import { and, eq, gt, ne, sql } from "drizzle-orm";
+import { APP_NAME } from "@wpt/shared";
 import bcrypt from "bcryptjs";
 import { getDb } from "../db/index.js";
 import { dashboardAdmins } from "../db/dashboard-admins-schema.js";
-import { reports } from "../db/reports-schema.js";
+import { dashboardAdmin, requireDashboardAdmin, requireOwner } from "../services/dashboard-auth.js";
+import { sendMail } from "../services/mailer.js";
+import { Refuse, isUuid, route } from "./helpers.js";
 import { issueAdminToken, verifyAdminSession } from "../auth/jwt.js";
 import { rateLimit } from "../middleware/rate-limit.js";
 
@@ -197,24 +201,6 @@ router.post("/logout", async (req: Request, res: Response) => {
   }
 });
 
-// ──────────────────────────────────────────────────
-// S4-B8 — everything below needs a dashboard admin token whose admin
-// still exists AND whose token version matches (sign-out revokes it at once).
-// ──────────────────────────────────────────────────
-async function requireDashboardAdmin(req: Request, res: Response, next: () => void): Promise<void> {
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith("Bearer ")) {
-    res.status(401).json({ error: "MISSING_ADMIN_TOKEN" });
-    return;
-  }
-  try {
-    await verifyAdminSession(header.slice(7));
-    next();
-  } catch {
-    res.status(401).json({ error: "INVALID_ADMIN_TOKEN" });
-  }
-}
-
 export const REPORT_STATUSES = ["pending", "reviewed", "actioned", "dismissed"] as const;
 type ReportStatus = (typeof REPORT_STATUSES)[number];
 
@@ -237,38 +223,182 @@ export function parseReportsQuery(q: Record<string, unknown>): {
   };
 }
 
+export const REPORT_CATEGORIES = ["spam", "harassment", "inappropriate_content", "other"] as const;
+
 // ──────────────────────────────────────────────────
-// GET /admin/reports?status=pending&limit=50&offset=0
-// Auth: Bearer admin token
-// 200 -> { reports: [...], hasMore: boolean }
-// Read-only list. No evidence, no message content, no phone numbers
-// (reports are keyed by phone hash). Newest first.
+// GET /admin/reports?status=&category=&limit=50&offset=0
+// 200 -> { reports: [...], hasMore, test }
+// The queue (PRD 28.4, 28.5). No message content and no phone numbers here.
+// A test account reads test.test_reports, everyone else public.reports. The
+// server decides that from the account, never from the request (TAD 16.3).
 // ──────────────────────────────────────────────────
-router.get("/reports", requireDashboardAdmin, async (req: Request, res: Response) => {
-  try {
-    const { status, limit, offset } = parseReportsQuery(req.query as Record<string, unknown>);
-    const rows = await getDb()
-      .select({
-        id: reports.id,
-        reportedPhoneHash: reports.reportedPhoneHash,
-        reportedGroupId: reports.reportedGroupId,
-        reasonCategory: reports.reasonCategory,
-        status: reports.status,
-        createdAt: reports.createdAt,
-        evidenceExpiresAt: reports.evidenceExpiresAt,
-        reviewedAt: reports.reviewedAt,
-        actionedAt: reports.actionedAt,
-      })
-      .from(reports)
-      .where(status ? eq(reports.status, status) : undefined)
-      .orderBy(desc(reports.createdAt))
-      .limit(limit + 1)
-      .offset(offset);
-    res.json({ reports: rows.slice(0, limit), hasMore: rows.length > limit });
-  } catch {
-    console.error("GET /admin/reports error");
-    res.status(500).json({ error: "Internal server error" });
+router.get("/reports", requireDashboardAdmin, route("GET /admin/reports", async (req, res) => {
+  const q = req.query as Record<string, unknown>;
+  const { status, limit, offset } = parseReportsQuery(q);
+  const category = (REPORT_CATEGORIES as readonly unknown[]).includes(q.category) ? (q.category as string) : null;
+  const test = dashboardAdmin(res).isTestAccount;
+  const table = test ? sql`test.test_reports` : sql`public.reports`;
+  const r = await getDb().execute(sql`
+    SELECT id, reported_phone_hash AS "reportedPhoneHash", reported_group_id AS "reportedGroupId",
+           reason_category AS "reasonCategory", status, created_at AS "createdAt",
+           evidence_expires_at AS "evidenceExpiresAt", reviewed_at AS "reviewedAt", actioned_at AS "actionedAt"
+      FROM ${table}
+     WHERE (${status}::text IS NULL OR status::text = ${status}) AND (${category}::text IS NULL OR reason_category::text = ${category})
+     ORDER BY created_at DESC, id LIMIT ${limit + 1} OFFSET ${offset}`);
+  res.json({ reports: r.rows.slice(0, limit), hasMore: r.rows.length > limit, test });
+}));
+
+// ──────────────────────────────────────────────────
+// GET /admin/reports/:id   one report with its evidence, history and the account's state (PRD 28.6)
+// ──────────────────────────────────────────────────
+router.get("/reports/:id", requireDashboardAdmin, route("GET /admin/reports/:id", async (req, res) => {
+  const id = String(req.params.id);
+  if (!isUuid(id)) throw new Refuse(400, "INVALID_REPORT_ID");
+  const db = getDb();
+  const test = dashboardAdmin(res).isTestAccount;
+  const r = await db.execute(sql`
+    SELECT id, reported_phone_hash AS "reportedPhoneHash", reported_group_id AS "reportedGroupId",
+           reason_category AS "reasonCategory", reason_detail AS "reasonDetail", status, created_at AS "createdAt",
+           evidence_expires_at AS "evidenceExpiresAt", reviewed_at AS "reviewedAt", actioned_at AS "actionedAt"
+      FROM ${test ? sql`test.test_reports` : sql`public.reports`} WHERE id = ${id}::uuid`);
+  const report = r.rows[0] as { reportedPhoneHash: string } | undefined;
+  if (!report) throw new Refuse(404, "REPORT_NOT_FOUND");
+  const evidence = await db.execute(sql`
+    SELECT message_content AS content, message_created_at AS "createdAt"
+      FROM ${test ? sql`test.test_report_evidence` : sql`public.report_evidence`}
+     WHERE ${test ? sql`test_report_id` : sql`report_id`} = ${id}::uuid AND purged_at IS NULL
+     ORDER BY message_created_at`);
+  if (test) {
+    res.json({ report, evidence: evidence.rows, history: [], account: null, otherReports: 0, test: true });
+    return;
   }
+  const history = await db.execute(sql`
+    SELECT l.action, l.acted_at AS "actedAt", a.email AS "adminEmail"
+      FROM audit_log l LEFT JOIN dashboard_admins a ON a.id = l.dashboard_admin_id
+     WHERE l.report_id = ${id}::uuid ORDER BY l.acted_at`);
+  const account = await db.execute(sql`
+    SELECT u.account_status AS status, u.created_at AS "createdAt"
+      FROM contact_hashes h JOIN users u ON u.id = h.user_id WHERE h.phone_hash = ${report.reportedPhoneHash}`);
+  const others = await db.execute(sql`
+    SELECT count(*)::int AS n FROM reports WHERE reported_phone_hash = ${report.reportedPhoneHash} AND id <> ${id}::uuid`);
+  res.json({
+    report, evidence: evidence.rows, history: history.rows,
+    account: account.rows[0] ?? null, // null = the account was deleted; the report stays (PRD 27.7)
+    otherReports: (others.rows[0] as { n: number }).n, test: false,
+  });
+}));
+
+// ──────────────────────────────────────────────────
+// GET /admin/audit   the last actions, newest first
+// ──────────────────────────────────────────────────
+router.get("/audit", requireDashboardAdmin, route("GET /admin/audit", async (_req, res) => {
+  if (dashboardAdmin(res).isTestAccount) {
+    res.json({ entries: [] });
+    return;
+  }
+  const r = await getDb().execute(sql`
+    SELECT l.id, l.action, l.acted_at AS "actedAt", l.report_id AS "reportId", a.email AS "adminEmail"
+      FROM audit_log l LEFT JOIN dashboard_admins a ON a.id = l.dashboard_admin_id
+     ORDER BY l.acted_at DESC LIMIT 200`);
+  res.json({ entries: r.rows });
+}));
+
+// ──────────────────────────────────────────────────
+// The roster: owner only (PRD 28.3)
+// ──────────────────────────────────────────────────
+const EMAIL_RE = /^[^\s@]{1,100}@[^\s@]{1,100}\.[^\s@]{2,40}$/;
+const goodPassword = (p: unknown): p is string => typeof p === "string" && p.length >= 12 && p.length <= 72;
+
+router.get("/admins", requireDashboardAdmin, requireOwner, route("GET /admin/admins", async (_req, res) => {
+  const rows = await getDb()
+    .select({ id: dashboardAdmins.id, email: dashboardAdmins.email, role: dashboardAdmins.role, isTestAccount: dashboardAdmins.isTestAccount, createdAt: dashboardAdmins.createdAt })
+    .from(dashboardAdmins)
+    .orderBy(dashboardAdmins.createdAt);
+  res.json({ admins: rows });
+}));
+
+router.post("/admins/add", requireDashboardAdmin, requireOwner, route("POST /admin/admins/add", async (req, res) => {
+  const { email, password, isTestAccount } = req.body as { email?: unknown; password?: unknown; isTestAccount?: unknown };
+  if (typeof email !== "string" || !EMAIL_RE.test(email.trim())) throw new Refuse(400, "INVALID_EMAIL");
+  if (!goodPassword(password)) throw new Refuse(400, "WEAK_PASSWORD");
+  const [row] = await getDb()
+    .insert(dashboardAdmins)
+    .values({ email: email.trim().toLowerCase(), passwordHash: await bcrypt.hash(password, 12), role: "admin", isTestAccount: isTestAccount === true })
+    .onConflictDoNothing()
+    .returning({ id: dashboardAdmins.id });
+  if (!row) throw new Refuse(409, "EMAIL_IN_USE");
+  res.json({ success: true, id: row.id });
+}));
+
+router.post("/admins/remove", requireDashboardAdmin, requireOwner, route("POST /admin/admins/remove", async (req, res) => {
+  const { id } = req.body as { id?: unknown };
+  if (!isUuid(id)) throw new Refuse(400, "INVALID_ID");
+  if (id === dashboardAdmin(res).id) throw new Refuse(403, "OWNER_PROTECTED");
+  const gone = await getDb().delete(dashboardAdmins).where(and(eq(dashboardAdmins.id, id), ne(dashboardAdmins.role, "owner"))).returning();
+  if (gone.length === 0) throw new Refuse(404, "ADMIN_NOT_FOUND");
+  res.json({ success: true });
+}));
+
+/** The owner sets a new password for an admin (PRD 28.3a: admins cannot do it themselves). Ends their sessions. */
+router.post("/admins/password", requireDashboardAdmin, requireOwner, route("POST /admin/admins/password", async (req, res) => {
+  const { id, password } = req.body as { id?: unknown; password?: unknown };
+  if (!isUuid(id)) throw new Refuse(400, "INVALID_ID");
+  if (!goodPassword(password)) throw new Refuse(400, "WEAK_PASSWORD");
+  const done = await getDb()
+    .update(dashboardAdmins)
+    .set({ passwordHash: await bcrypt.hash(password, 12), tokenVersion: sql`${dashboardAdmins.tokenVersion} + 1`, updatedAt: new Date() })
+    .where(eq(dashboardAdmins.id, id))
+    .returning({ id: dashboardAdmins.id });
+  if (done.length === 0) throw new Refuse(404, "ADMIN_NOT_FOUND");
+  res.json({ success: true });
+}));
+
+// ──────────────────────────────────────────────────
+// Owner's own password reset by e-mail (TAD 7.4): one link, one use, 15 minutes.
+// The answer is always the same, so it does not tell which address is the owner's.
+// ──────────────────────────────────────────────────
+const resetLimit = rateLimit({
+  maxRequests: 5,
+  windowMs: 15 * 60_000,
+  keyFn: (req) => `admin-reset:${req.ip ?? "unknown"}`,
 });
+const sha256 = (v: string): string => createHash("sha256").update(v).digest("hex");
+
+router.post("/reset/request", resetLimit, route("POST /admin/reset/request", async (req, res) => {
+  const { email } = req.body as { email?: unknown };
+  res.json({ success: true });
+  const site = process.env.DASHBOARD_URL; // e.g. https://web.example.in/console
+  if (typeof email !== "string" || !site) return;
+  const token = randomBytes(32).toString("base64url");
+  const [owner] = await getDb()
+    .update(dashboardAdmins)
+    .set({ ownerResetTokenHash: sha256(token), ownerResetTokenExpiresAt: new Date(Date.now() + 15 * 60_000) })
+    .where(and(eq(dashboardAdmins.email, email.trim().toLowerCase()), eq(dashboardAdmins.role, "owner")))
+    .returning({ email: dashboardAdmins.email });
+  if (!owner) return;
+  await sendMail({
+    to: owner.email,
+    subject: `${APP_NAME} dashboard: new password`,
+    // After the #, so the token never reaches a server log.
+    text: `Open this link within 15 minutes to choose a new password:\n\n${site}#reset=${token}\n\nIf you did not ask for this, ignore this e-mail. Your password stays the same.`,
+  });
+}));
+
+router.post("/reset/confirm", resetLimit, route("POST /admin/reset/confirm", async (req, res) => {
+  const { token, password } = req.body as { token?: unknown; password?: unknown };
+  if (typeof token !== "string" || token.length < 40 || token.length > 60) throw new Refuse(400, "RESET_INVALID");
+  if (!goodPassword(password)) throw new Refuse(400, "WEAK_PASSWORD");
+  const passwordHash = await bcrypt.hash(password, 12);
+  const done = await getDb()
+    .update(dashboardAdmins)
+    .set({
+      passwordHash, ownerResetTokenHash: null, ownerResetTokenExpiresAt: null,
+      tokenVersion: sql`${dashboardAdmins.tokenVersion} + 1`, updatedAt: new Date(),
+    })
+    .where(and(eq(dashboardAdmins.ownerResetTokenHash, sha256(token)), gt(dashboardAdmins.ownerResetTokenExpiresAt, new Date()), eq(dashboardAdmins.role, "owner")))
+    .returning({ id: dashboardAdmins.id });
+  if (done.length === 0) throw new Refuse(400, "RESET_INVALID");
+  res.json({ success: true });
+}));
 
 export default router;

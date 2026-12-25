@@ -6,7 +6,10 @@ import { Server as SocketServer } from "socket.io";
 import { API_VERSION, SOCKET_NAMESPACE } from "@wpt/shared";
 import onboardingRoutes from "./routes/onboarding.js";
 import profileRoutes from "./routes/profile.js";
-import debugRoutes from "./routes/debug.js";
+import accountRoutes from "./routes/account.js";
+import callRoutes from "./routes/calls.js";
+import groupRoutes from "./routes/groups.js";
+import mediaRoutes from "./routes/media.js";
 import blocksRoutes from "./routes/blocks.js";
 import reportsRoutes from "./routes/reports.js";
 import moderationRoutes from "./routes/moderation.js";
@@ -18,6 +21,8 @@ import contactsRoutes from "./routes/contacts.js";
 import pushRoutes from "./routes/push.js";
 import adminRoutes from "./routes/admin.js";
 import { smsGatewayWebhook } from "./routes/sms-gateway-webhook.js";
+import { attachPresence, initPresence } from "./ws/presence.js";
+import { gatewayHealth } from "./services/gateway-monitor.js";
 import { drainQueuedMessages } from "./ws/offline-drain.js";
 import {
   initSocketRegistry,
@@ -51,6 +56,14 @@ export type BackendServer = {
 export function createApp(): BackendServer {
   const app = express();
 
+  // Behind a proxy (Caddy, Render) every request seems to come from the proxy.
+  // Without this, all users together shared ONE "per network" limit: 10
+  // sign-ups a minute for the whole world. TRUST_PROXY = how many proxies stand
+  // in front (1 for Caddy or Render). Leave unset when there is none: then a
+  // caller could otherwise pretend to be any address.
+  const hops = Number(process.env.TRUST_PROXY ?? "0");
+  if (Number.isInteger(hops) && hops > 0) app.set("trust proxy", hops);
+
   // ── Security headers ──
   app.use(helmet());
 
@@ -63,7 +76,7 @@ export function createApp(): BackendServer {
   app.use(
     cors({
       origin: allowedOrigins.length > 0 ? allowedOrigins : false,
-      methods: ["GET", "POST"],
+      methods: ["GET", "POST", "PUT"],
       allowedHeaders: ["Content-Type", "Authorization"],
     }),
   );
@@ -75,6 +88,10 @@ export function createApp(): BackendServer {
     express.raw({ type: "*/*", limit: "16kb" }),
     smsGatewayWebhook,
   );
+
+  // Encrypted files are streamed to disk, so this also comes before the body parsers.
+  // (Its JSON routes parse their own small bodies.)
+  app.use(`/api/${API_VERSION}/media`, (req, res, next) => (req.method === "POST" ? express.json({ limit: "4kb" })(req, res, next) : next()), mediaRoutes);
 
   // ── Body parsing with size limit (100 KB max) ──
   // BE-5.4: relay send carries up to 20 devices x 532,480 hex chars, so it gets a larger limit.
@@ -92,10 +109,18 @@ app.use((req, res, next) => {
   app.get(`/api/${API_VERSION}/health`, (_req, res) => {
     res.json({ ok: true });
   });
+  // For uptime monitors: is the database there, and can people sign up?
+  app.get(`/api/${API_VERSION}/health/deep`, (_req, res) => {
+    gatewayHealth()
+      .then((g) => res.status(g.online === false ? 503 : 200).json({ ok: g.online !== false, database: true, smsGateway: { configured: g.configured, online: g.online } }))
+      .catch(() => res.status(503).json({ ok: false, database: false }));
+  });
 
   app.use(`/api/${API_VERSION}/onboarding`, onboardingRoutes);
   app.use(`/api/${API_VERSION}/profile`, profileRoutes);
-  app.use(`/api/${API_VERSION}/debug`, debugRoutes);
+  app.use(`/api/${API_VERSION}/account`, accountRoutes);
+  app.use(`/api/${API_VERSION}/groups`, groupRoutes);
+  app.use(`/api/${API_VERSION}/calls`, callRoutes);
   app.use(`/api/${API_VERSION}/blocks`, blocksRoutes);
   app.use(`/api/${API_VERSION}/reports`, reportsRoutes);
   app.use(`/api/${API_VERSION}/moderation`, moderationRoutes);
@@ -114,9 +139,13 @@ app.use((req, res, next) => {
 
   const io = new SocketServer(httpServer, {
     path: SOCKET_NAMESPACE,
+    // The browser app may live on another address. Phones send no Origin.
+    cors: { origin: allowedOrigins.length > 0 ? allowedOrigins : false },
+    maxHttpBufferSize: 64 * 1024, // clients only send small events; big things go over HTTP
   });
 
   initSocketRegistry(io);
+  initPresence(io);
 
   // ── BE-6.1: Web linking channel ──
   //
@@ -141,8 +170,9 @@ app.use((req, res, next) => {
         const token = data?.token;
         const identityPublicKey = data?.identityPublicKey;
         const signingPublicKey = data?.signingPublicKey;
+        const key32 = (v: unknown): v is string => typeof v === "string" && Buffer.from(v, "base64").length === 32 && v.length === 44;
 
-        if (!isPlausibleLinkingToken(token) || typeof identityPublicKey !== "string" || !identityPublicKey) {
+        if (!isPlausibleLinkingToken(token) || !key32(identityPublicKey) || !key32(signingPublicKey)) {
           ack?.({ ok: false, error: "INVALID_REGISTRATION" });
           return;
         }
@@ -229,6 +259,7 @@ app.use((req, res, next) => {
     const deviceId = socket.handshake.auth?.deviceId as string;
 
     registerSocket(socket, userId, deviceId);
+    attachPresence(socket, userId, deviceId);
 
     // BE-5.6: the device is (re)connected -- push everything queued for it while it was
     // offline. Registered first, so a message sent mid-drain is still live-pushed (the

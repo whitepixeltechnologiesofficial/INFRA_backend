@@ -39,6 +39,9 @@ import { groups, groupMembers } from "../db/groups-schema.js";
 import { pendingMessages } from "../db/pending-messages-schema.js";
 import { getStatuses, recordSentMany, resetFailedToSent, toStatusEvent } from "../db/message-status.js";
 import { pushToDevice } from "../ws/socket-registry.js";
+import { groupDevices } from "../services/groups.js";
+import { grantMedia } from "../services/media.js";
+import { notifyDevices } from "../services/push.js";
 
 /** PRD 5.7 / 12.8. Mirrored by the trigger in migration 023. */
 export const GROUP_MEMBER_CAP = 70;
@@ -69,11 +72,19 @@ export async function handleGroupSend(args: {
   ciphertext: Buffer;
   messageType: string;
   expiresAt: Date;
+  /** Real apps: refuse (409 GROUP_CHANGED) when the sender's view of the group is old. */
+  strict?: boolean;
+  epoch?: unknown;
+  deviceIds?: unknown;
+  /** Our sender key, encrypted 1:1 for devices that do not have it yet. Queued just before the message. */
+  keyEnvelopes?: unknown;
+  mediaId?: string | undefined;
 }): Promise<void> {
   const { res, db, authUserId, authDeviceId, groupId, clientMessageId, ciphertext, messageType, expiresAt } = args;
+  const control = messageType === "system";
 
   const [group] = await db
-    .select({ whoCanSend: groups.whoCanSend })
+    .select({ whoCanSend: groups.whoCanSend, epoch: groups.senderKeyEpoch })
     .from(groups)
     .where(eq(groups.id, groupId))
     .limit(1);
@@ -99,27 +110,55 @@ export async function handleGroupSend(args: {
   }
 
   const recipientMembers = members.filter((m) => m.userId !== authUserId);
-  if (recipientMembers.length === 0) {
+  if (recipientMembers.length === 0 && !args.strict) {
     res.status(400).json({ error: "GROUP_HAS_NO_OTHER_MEMBERS" });
     return;
   }
 
-  const deviceRows = await db
-    .select({ id: devices.id, userId: devices.userId })
-    .from(devices)
-    .where(
-      and(
-        inArray(devices.userId, recipientMembers.map((m) => m.userId)),
-        eq(devices.isActive, true),
-        isNull(devices.revokedAt),
-      ),
-    );
+  // Strict: every member's live device with keys, INCLUDING my own other device (phone <-> web).
+  const deviceRows = args.strict
+    ? await groupDevices(groupId, authDeviceId)
+    : await db
+        .select({ id: devices.id, userId: devices.userId })
+        .from(devices)
+        .where(
+          and(
+            inArray(devices.userId, recipientMembers.map((m) => m.userId)),
+            eq(devices.isActive, true),
+            isNull(devices.revokedAt),
+          ),
+        );
+
+  const envelopes = new Map<string, Buffer>();
+  if (args.strict) {
+    const ids = deviceRows.map((d) => d.id);
+    const claimed = Array.isArray(args.deviceIds) ? (args.deviceIds as unknown[]) : null;
+    if (args.epoch !== group.epoch || !claimed || claimed.length !== ids.length || !ids.every((id) => claimed.includes(id))) {
+      res.status(409).json({ error: "GROUP_CHANGED", epoch: group.epoch, devices: deviceRows });
+      return;
+    }
+    const list = args.keyEnvelopes ?? [];
+    if (!Array.isArray(list) || list.length > ids.length) {
+      res.status(400).json({ error: "INVALID_ENVELOPES" });
+      return;
+    }
+    for (const e of list as { deviceId?: unknown; ciphertext?: unknown }[]) {
+      if (
+        !e || typeof e.deviceId !== "string" || !ids.includes(e.deviceId) || envelopes.has(e.deviceId) ||
+        typeof e.ciphertext !== "string" || e.ciphertext.length > 20_000 || !/^([0-9a-f]{2})+$/i.test(e.ciphertext)
+      ) {
+        res.status(400).json({ error: "INVALID_ENVELOPES" });
+        return;
+      }
+      envelopes.set(e.deviceId, Buffer.from(e.ciphertext, "hex"));
+    }
+  }
   if (deviceRows.length === 0) {
     res.status(409).json({ error: "GROUP_HAS_NO_ACTIVE_DEVICES" });
     return;
   }
   const userByDevice = new Map(deviceRows.map((d) => [d.id, d.userId]));
-  const recipientUserIds = [...new Set(deviceRows.map((d) => d.userId))];
+  const recipientUserIds = [...new Set(deviceRows.map((d) => d.userId))].filter((id) => id !== authUserId);
   const skippedMembers = recipientMembers.length - recipientUserIds.length;
 
   const findExisting = () =>
@@ -161,8 +200,27 @@ export async function handleGroupSend(args: {
 
   let inserted;
   let statusRows;
+  let keyRows: { id: string; recipientDeviceId: string; createdAt: Date }[] = [];
   try {
-    ({ inserted, statusRows } = await db.transaction(async (tx) => {
+    ({ inserted, statusRows, keyRows } = await db.transaction(async (tx) => {
+      // The key travels first: one millisecond earlier, so it is also delivered first.
+      const at = new Date();
+      const keys = envelopes.size === 0 ? [] : await tx
+        .insert(pendingMessages)
+        .values(
+          [...envelopes].map(([deviceId, ct]) => ({
+            senderDeviceId: authDeviceId,
+            recipientDeviceId: deviceId,
+            recipientUserId: null,
+            recipientGroupId: groupId,
+            ciphertext: ct,
+            messageType: "system",
+            sizeBytes: ct.length,
+            createdAt: at,
+            expiresAt,
+          })),
+        )
+        .returning({ id: pendingMessages.id, recipientDeviceId: pendingMessages.recipientDeviceId, createdAt: pendingMessages.createdAt });
       const rows = await tx
         .insert(pendingMessages)
         .values(
@@ -174,6 +232,7 @@ export async function handleGroupSend(args: {
             ciphertext,
             messageType,
             sizeBytes: ciphertext.length,
+            createdAt: new Date(at.getTime() + 1),
             expiresAt,
             clientMessageId,
           })),
@@ -183,13 +242,14 @@ export async function handleGroupSend(args: {
           recipientDeviceId: pendingMessages.recipientDeviceId,
           createdAt: pendingMessages.createdAt,
         });
-      const status = await recordSentMany(tx, {
+      if (args.mediaId) await grantMedia(tx, args.mediaId, authUserId, deviceRows.map((d) => d.id));
+      const status = control ? [] : await recordSentMany(tx, {
         senderDeviceId: authDeviceId,
         senderUserId: authUserId,
         clientMessageId,
         recipientUserIds,
       });
-      return { inserted: rows, statusRows: status };
+      return { inserted: rows, statusRows: status, keyRows: keys };
     }));
   } catch (err) {
     const e = err as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
@@ -221,12 +281,25 @@ export async function handleGroupSend(args: {
 
   // ── Durable first, then best-effort live push. pushed:false just means that device is offline:
   //    it gets the message on reconnect (BE-5.6 drain) or via /relay/poll. ──
+  for (const k of keyRows) {
+    pushToDevice(userByDevice.get(k.recipientDeviceId)!, k.recipientDeviceId, "message", {
+      id: k.id,
+      senderDeviceId: authDeviceId,
+      senderUserId: authUserId,
+      groupId,
+      ciphertext: envelopes.get(k.recipientDeviceId)!.toString("hex"),
+      messageType: "system",
+      clientMessageId: null,
+      createdAt: k.createdAt,
+    });
+  }
   const rows = inserted.map((row) => {
     const memberUserId = userByDevice.get(row.recipientDeviceId);
     const pushed = memberUserId
       ? pushToDevice(memberUserId, row.recipientDeviceId, "message", {
           id: row.id,
           senderDeviceId: authDeviceId,
+          senderUserId: authUserId,
           groupId,
           ciphertext: ciphertext.toString("hex"),
           messageType,
@@ -237,6 +310,13 @@ export async function handleGroupSend(args: {
       : false;
     return { id: row.id, recipientDeviceId: row.recipientDeviceId, pushed };
   });
+
+  if (!control) {
+    for (const userId of recipientUserIds) {
+      const offline = rows.filter((r) => !r.pushed && userByDevice.get(r.recipientDeviceId) === userId).map((r) => r.recipientDeviceId);
+      void notifyDevices({ kind: "message", deviceIds: offline, recipientUserId: userId, senderUserId: authUserId, groupId });
+    }
+  }
 
   res.json({
     success: true,

@@ -23,7 +23,7 @@ import { randomUUID, randomInt } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createPool } from "./pool.js";
 import { createApp } from "../app.js";
-import { issueAccessToken } from "../auth/jwt.js";
+import { liveAccessToken } from "./test-session.js";
 import { phoneHash } from "../utils/phone-hash.js";
 import {
   generateX25519KeyPair,
@@ -142,7 +142,7 @@ async function main() {
         );
         deviceIds.push(deviceId);
         const sessionId = randomUUID();
-        devs.push({ deviceId, sessionId, token: await issueAccessToken({ userId, deviceId, sessionId }) });
+        devs.push({ deviceId, sessionId, token: await liveAccessToken({ userId, deviceId, sessionId }) });
       }
       return { userId, phone, devs };
     };
@@ -215,7 +215,7 @@ async function main() {
     bobRatchet = dec.state;
     check("Bob decrypts EXACTLY what Alice sent", new TextDecoder().decode(dec.plaintext) === plaintext);
     check("Bob's other device (web) does NOT see it", (await api("/poll", bWeb!.token)).json?.messages?.length === 0);
-    check("Carol / Alice cannot poll Bob's device", (await api("/poll", c!.token, { deviceId: bPhone!.deviceId })).json?.messages?.length === 0);
+    check("Carol / Alice cannot poll Bob's device", (await api("/poll", c!.token, { deviceId: bPhone!.deviceId })).status === 403);
 
     console.log("\n[3] Idempotent retry");
     const s1b = await api("/send", a!.token, {
@@ -299,7 +299,7 @@ async function main() {
     } else {
       await pool.query(
         `INSERT INTO sessions (id, user_id, device_id, token_lookup, refresh_token_hash, refresh_token_expires_at)
-         VALUES ($1, $2, $3, $4, $5, now() + interval '1 hour')`,
+         VALUES ($1, $2, $3, $4, $5, now() + interval '1 hour') ON CONFLICT DO NOTHING`,
         [bPhone!.sessionId, bob.userId, bPhone!.deviceId, randomUUID().replace(/-/g, ""), "x".repeat(60)],
       );
       sessionIds.push(bPhone!.sessionId);

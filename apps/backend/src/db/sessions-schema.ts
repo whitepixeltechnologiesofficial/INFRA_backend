@@ -15,7 +15,7 @@
  * attempts a token refresh (§7.1).
  */
 
-import { pgTable, uuid, varchar, timestamp, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, varchar, text, timestamp, index } from "drizzle-orm/pg-core";
 
 export const sessions = pgTable(
   "sessions",
@@ -73,6 +73,9 @@ export const sessions = pgTable(
      * it can revoke a legitimate device session, never less than that.
      */
     tokenFamilyId: uuid("token_family_id"),
+
+    /** SHA-256 of the attempt id the app sent when this token was rotated (migration 030). */
+    rotationAttemptHash: text("rotation_attempt_hash"),
 
     /** Audit link: the session that superseded this one. */
     replacedBySessionId: uuid("replaced_by_session_id"),

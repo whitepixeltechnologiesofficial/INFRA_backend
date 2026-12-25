@@ -28,6 +28,7 @@ export const auditAction = pgEnum("audit_action", [
   "restrict",
   "ban",
   "dismiss",
+  "reinstate",
 ]);
 
 export const auditLog = pgTable(

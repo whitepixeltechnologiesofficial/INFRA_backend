@@ -99,7 +99,7 @@ async function main() {
   // ── Happy path (Android, sender written without +91) ──
   const phoneA = randomIndianMobile();
   const a = await startFor(phoneA, "android");
-  assert.match(a.smsText, /^SEALINE VERIFY [23456789A-HJKMNP-Z]{8}$/);
+  assert.match(a.smsText, /^SEALINE VERIFY [23456789A-HJKMNP-Z]{8}\nSend only if YOU are signing in now\./);
   assert.ok(a.gatewayNumber.startsWith("+"));
   assert.equal(a.expiresInSeconds, 600);
   ok("start returns SMS text, gateway number and 10-minute expiry");
@@ -146,6 +146,7 @@ async function main() {
   ok("late duplicate SMS is ignored with 200 (gateway will not retry)");
 
   // ── Existing user signs in again on iPhone ──
+  await db.query("UPDATE users SET name = 'Test' WHERE phone_number = $1", [phoneA]); // finished the profile
   const b = await startFor(phoneA, "ios");
   assert.equal(await gatewaySms(phoneA, b.smsText), 200);
   c = await post("/onboarding/verify/check", { verificationId: b.verificationId, pollToken: b.pollToken });
@@ -154,6 +155,9 @@ async function main() {
   const dev2 = await db.query("SELECT platform FROM devices WHERE id = $1", [c.json.deviceId]);
   assert.equal(dev2.rows[0]?.platform, "ios");
   ok("existing user -> routing chats; device saved as ios");
+  const livePhones = await db.query("SELECT d.id FROM devices d JOIN users u ON u.id = d.user_id WHERE u.phone_number = $1 AND d.revoked_at IS NULL", [phoneA]);
+  assert.deepEqual(livePhones.rows.map((r: { id: string }) => r.id), [c.json.deviceId]);
+  ok("new phone login ends the old phone's device row (nobody writes to it any more)");
 
   // ── Cooldown, wrong-number lockout ──
   const phoneC = randomIndianMobile();

@@ -30,6 +30,10 @@ export const phoneVerifications = pgTable(
     /** SHA-256 hex of the poll token the app holds. */
     pollTokenHash: text("poll_token_hash").notNull(),
 
+    /** "login" or "change_number" (then user_id says whose number changes). */
+    purpose: varchar("purpose", { length: 20 }).notNull().default("login"),
+    userId: uuid("user_id"),
+
     /** "android" or "ios" — the phone being verified. */
     platform: platformEnum("platform").notNull(),
 

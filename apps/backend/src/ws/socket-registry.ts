@@ -162,3 +162,8 @@ export function pushToDevice(
   }
   return pushed;
 }
+
+/** The account's moderation status changed: the app asks /account/get and shows the notice. */
+export function notifyAccountStatus(userId: string): void {
+  ioRef?.to(`user:${userId}`).emit("account_changed");
+}

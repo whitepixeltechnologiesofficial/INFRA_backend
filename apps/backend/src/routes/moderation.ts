@@ -14,41 +14,16 @@
 import { Router, type Request, type Response } from "express";
 import { eq, sql } from "drizzle-orm";
 import { getDb } from "../db/index.js";
-import { dashboardAdmins } from "../db/dashboard-admins-schema.js";
+import { contactHashes } from "../db/contact-hashes-schema.js";
 import { reports } from "../db/reports-schema.js";
-import { verifyAdminSession } from "../auth/jwt.js";
+import { endDevices, kick } from "../services/accounts.js";
+import { dashboardAdmin, requireDashboardAdmin } from "../services/dashboard-auth.js";
+import { notifyAccountStatus } from "../ws/socket-registry.js";
 
 const router: Router = Router();
 
-/**
- * Admin auth middleware — verifies an admin JWT (has `adm: "admin"`
- * claim, no deviceId/sid). Sets res.locals.auth.sub = adminId.
- */
-type AdminMiddleware = (
-  req: Request,
-  res: Response,
-  next: () => void,
-) => Promise<void> | void;
-
-const requireAdmin: AdminMiddleware = async (req, res, next) => {
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith("Bearer ")) {
-    res.status(401).json({ error: "MISSING_ADMIN_TOKEN" });
-    return;
-  }
-
-  const token = header.slice(7);
-  try {
-    const { adminId } = await verifyAdminSession(token);
-    res.locals.auth = { sub: adminId, deviceId: "", sid: "" } as never;
-    next();
-  } catch {
-    res.status(401).json({ error: "INVALID_ADMIN_TOKEN" });
-  }
-};
-
-// All moderation routes require an admin token.
-router.use(requireAdmin as unknown as Parameters<typeof router.use>[0]);
+// Every route needs a signed-in dashboard admin (services/dashboard-auth.ts).
+router.use(requireDashboardAdmin);
 
 // UUID validation regex
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -69,62 +44,62 @@ function parsePayload(body: unknown): { ok: true; reportId: string } | { ok: fal
   return { ok: true, reportId: b.reportId };
 }
 
-async function runModeration(
-  action: "warn" | "restrict" | "ban" | "dismiss",
-  req: Request,
-  res: Response,
-): Promise<void> {
+type Action = "warn" | "restrict" | "ban" | "dismiss" | "reinstate";
+
+async function runModeration(action: Action, req: Request, res: Response): Promise<void> {
   try {
     const parsed = parsePayload(req.body);
     if (!parsed.ok) {
       res.status(400).json({ error: parsed.error });
       return;
     }
-
-    // The acting admin is taken from the verified admin JWT (sub), never
-    // from the request body. Prevents admin-impersonation in the audit trail.
-    const actorAdminId: string = res.locals.auth!.sub;
-    if (typeof actorAdminId !== "string" || !actorAdminId) {
-      res.status(401).json({ error: "INVALID_ADMIN_TOKEN" });
-      return;
-    }
-
+    // Who acts comes from the verified token, never from the request.
+    const admin = dashboardAdmin(res);
     const db = getDb();
 
-    // Security: bound parameters only — no raw string interpolation.
-    // (Previously sql.raw() allowed SQL injection via adminId/reportId.)
-    const [adminRow] = await db
-      .select({ id: dashboardAdmins.id })
-      .from(dashboardAdmins)
-      .where(eq(dashboardAdmins.id, actorAdminId))
-      .limit(1);
-
-    if (!adminRow) {
-      res.status(404).json({ error: "ADMIN_NOT_FOUND" });
+    // Test accounts live in their own tables and never touch a real account (TAD 16.3).
+    if (admin.isTestAccount) {
+      const found = await db.execute(sql`SELECT 1 FROM test.test_reports WHERE id = ${parsed.reportId}::uuid`);
+      if (found.rows.length === 0) {
+        res.status(404).json({ error: "REPORT_NOT_FOUND" });
+        return;
+      }
+      await db.execute(sql`SELECT test.moderate_test_report(${parsed.reportId}::uuid, ${action}::public.audit_action)`);
+      res.json({ success: true, action, reportId: parsed.reportId, test: true });
       return;
     }
 
-    // Verify the report exists (bound parameter).
-    const [reportRow] = await db
-      .select({ id: reports.id })
+    const [report] = await db
+      .select({ id: reports.id, hash: reports.reportedPhoneHash })
       .from(reports)
       .where(eq(reports.id, parsed.reportId))
       .limit(1);
-
-    if (!reportRow) {
+    if (!report) {
       res.status(404).json({ error: "REPORT_NOT_FOUND" });
       return;
     }
 
-    // Call the transaction-safe PostgreSQL moderation function — both
-    // values are passed as bound parameters (safe parameterization).
+    // One transaction: the report, the account and the audit log (migration 030).
     await db.execute(
-      sql`SELECT public.moderate_report(${parsed.reportId}::uuid, ${actorAdminId}::uuid, ${action}::public.audit_action)`,
+      sql`SELECT public.moderate_report(${parsed.reportId}::uuid, ${admin.id}::uuid, ${action}::public.audit_action)`,
     );
 
-    res.json({ success: true, action, reportId: parsed.reportId });
+    const [account] = await db
+      .select({ userId: contactHashes.userId })
+      .from(contactHashes)
+      .where(eq(contactHashes.phoneHash, report.hash))
+      .limit(1);
+    if (account && action === "ban") {
+      // TAD 15.3: every device is signed out now; new logins are refused.
+      const ended = await db.transaction((tx) => endDevices(tx, account.userId, {}));
+      kick(account.userId, ended);
+    } else if (account && (action === "warn" || action === "restrict" || action === "reinstate")) {
+      // Connected apps show the notice at once; others see it on their next start (/account/get).
+      notifyAccountStatus(account.userId);
+    }
+    res.json({ success: true, action, reportId: parsed.reportId, accountFound: !!account });
   } catch (err) {
-    console.error(`POST /moderation/${action} error`, err);
+    console.error(`POST /moderation/${action} error`, err instanceof Error ? err.message : "unknown");
     res.status(500).json({ error: "Internal server error" });
   }
 }
@@ -148,5 +123,10 @@ router.post("/ban", (req: Request, res: Response) => runModeration("ban", req, r
 // POST /moderation/dismiss
 // ──────────────────────────────────────────────────
 router.post("/dismiss", (req: Request, res: Response) => runModeration("dismiss", req, res));
+
+// ──────────────────────────────────────────────────
+// POST /moderation/reinstate — undo a warning, restriction or ban (TAD 15.3)
+// ──────────────────────────────────────────────────
+router.post("/reinstate", (req: Request, res: Response) => runModeration("reinstate", req, res));
 
 export default router;

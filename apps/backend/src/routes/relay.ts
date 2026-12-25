@@ -30,13 +30,26 @@ import {
 import { phoneHash } from "../utils/phone-hash.js";
 import { pushToDevice } from "../ws/socket-registry.js";
 import { groupRowStillDeliverable, handleGroupSend } from "./relay-group.js";
+import { haveTalked, readyDevices } from "../services/directory.js";
+import { LIMITS, hitDurable, hitMemory, limitFor, tooMany } from "../services/limits.js";
+import { MediaNotUsable, grantMedia } from "../services/media.js";
+import { notifyDevices } from "../services/push.js";
 
 const router: Router = Router();
 
 router.use(requireAuth);
 
 /** Allowed message types (mirrors the DB enum to avoid 22P02 500s). */
-const MESSAGE_TYPES = new Set(["text", "image", "video", "audio", "file", "system"]);
+const MESSAGE_TYPES = new Set(["text", "image", "video", "audio", "file", "system", "call"]);
+
+/**
+ * Machine messages: key exchange, deletes, receipts between own devices, call
+ * set-up. They never notify the user and have no delivery status.
+ */
+export const isControlType = (t: string): boolean => t === "system" || t === "call";
+
+/** A ringing call is worthless after a minute, so it does not wait 30 days. */
+const CALL_TTL_MS = 60_000;
 
 // ──────────────────────────────────────────────────
 // DB-2.4 block enforcement — app-layer guard before insert.
@@ -59,7 +72,7 @@ export async function resolvePhoneHashForUser(
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  return row ? phoneHash(row.phoneNumber) : null;
+  return row?.phoneNumber ? phoneHash(row.phoneNumber) : null;
 }
 
 /** True when a block exists between two hashes in EITHER direction. */
@@ -163,6 +176,23 @@ const MESSAGE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // placeholder until BE-5.6 con
 
 type Target = { deviceId: string; userId: string | null; ciphertext: Buffer };
 
+/** Validate `[{deviceId, ciphertext}]`. Returns the list, or the error code. */
+function parseEnvelopes(v: unknown, msgType: string, max: number): { deviceId: string; ciphertext: Buffer }[] | string {
+  if (!Array.isArray(v) || v.length > max) return "INVALID_ENVELOPES";
+  const seen = new Set<string>();
+  const out: { deviceId: string; ciphertext: Buffer }[] = [];
+  for (const e of v as { deviceId?: unknown; ciphertext?: unknown }[]) {
+    if (!e || typeof e.deviceId !== "string" || !UUID_RE.test(e.deviceId) || seen.has(e.deviceId)) return "INVALID_ENVELOPES";
+    if (isOversizedTextCiphertext(e.ciphertext, msgType)) return "MESSAGE_TOO_LONG";
+    if (!isValidHexCiphertext(e.ciphertext, maxCiphertextHex(msgType))) return "INVALID_ENVELOPES";
+    seen.add(e.deviceId);
+    out.push({ deviceId: e.deviceId, ciphertext: Buffer.from(e.ciphertext, "hex") });
+  }
+  return out;
+}
+
+const sameSet = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x) => b.includes(x));
+
 router.post("/send", async (req: Request, res: Response) => {
   try {
     const authUserId = res.locals.auth!.sub;
@@ -176,7 +206,23 @@ router.post("/send", async (req: Request, res: Response) => {
       recipientGroupId,
       ciphertext,
       messageType,
+      strict,
+      selfCopies,
+      mediaId,
+      epoch,
+      deviceIds,
+      keyEnvelopes,
     } = req.body as {
+      /** Real apps always set this: refuse (409) unless every live device is covered. */
+      strict?: boolean;
+      /** The same message for MY other device (phone <-> web), sent with the message or not at all. */
+      selfCopies?: unknown;
+      /** An uploaded encrypted file this message points to: its receivers may fetch it. */
+      mediaId?: unknown;
+      /** Group sends: the key epoch and device list the sender encrypted for, and keys for new devices. */
+      epoch?: unknown;
+      deviceIds?: unknown;
+      keyEnvelopes?: unknown;
       clientMessageId?: string;
       recipients?: Array<{ deviceId?: string; ciphertext?: string }>;
       recipientUserId?: string;
@@ -208,7 +254,33 @@ router.post("/send", async (req: Request, res: Response) => {
       return;
     }
 
+    if (mediaId !== undefined && (typeof mediaId !== "string" || !UUID_RE.test(mediaId))) {
+      res.status(400).json({ error: "INVALID_MEDIA_ID" });
+      return;
+    }
+
     const db = getDb();
+    const control = isControlType(msgType);
+
+    // ── Abuse limits (TAD 17). A group message counts once, before the fan-out. ──
+    const [me] = await db
+      .select({ status: users.accountStatus, createdAt: users.createdAt })
+      .from(users)
+      .where(eq(users.id, authUserId))
+      .limit(1);
+    if (!me) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+    const restricted = me.status === "restricted";
+    const wait = hitMemory(
+      `${control ? "ctl" : "msg"}:${authUserId}`,
+      limitFor(control ? LIMITS.control : LIMITS.message, restricted),
+    );
+    if (wait > 0) {
+      tooMany(res, "You are sending too fast. Please wait a moment.", wait);
+      return;
+    }
 
     // ── Sender device must still be live. The access token stays valid for up to
     //    1h after a revoke (REST does not re-check the session), so check the row. ──
@@ -253,6 +325,11 @@ router.post("/send", async (req: Request, res: Response) => {
         ciphertext: Buffer.from(ciphertext, "hex"),
         messageType: msgType,
         expiresAt: new Date(Date.now() + MESSAGE_TTL_MS),
+        strict: strict === true,
+        epoch,
+        deviceIds,
+        keyEnvelopes,
+        mediaId: mediaId as string | undefined,
       });
       return;
     }
@@ -368,6 +445,44 @@ router.post("/send", async (req: Request, res: Response) => {
       }
     }
 
+    // ── Strict mode: one ciphertext for EVERY live device of the receiver and for my own
+    //    other device, no more, no less. The answer carries the right list, so the app can
+    //    fix it in one more try (new browser linked, phone replaced). ──
+    let selfTargets: Target[] = [];
+    if (strict === true && targetUserId) {
+      const parsed = parseEnvelopes(selfCopies ?? [], "text", 4);
+      if (typeof parsed === "string") {
+        res.status(parsed === "MESSAGE_TOO_LONG" ? 413 : 400).json({ error: parsed });
+        return;
+      }
+      const live = await readyDevices([targetUserId, authUserId]);
+      const theirs = live.filter((d) => d.userId === targetUserId && d.id !== authDeviceId).map((d) => d.id);
+      const own = targetUserId === authUserId ? [] : live.filter((d) => d.userId === authUserId && d.id !== authDeviceId).map((d) => d.id);
+      const wantOwn = control ? parsed.map((e) => e.deviceId) : own;
+      if (!sameSet(targets.map((t) => t.deviceId), theirs) || !sameSet(parsed.map((e) => e.deviceId), wantOwn) || parsed.some((e) => !own.includes(e.deviceId))) {
+        // A call answer goes to the ONE device that is calling, so control messages may name fewer.
+        const subset = control && targets.every((t) => theirs.includes(t.deviceId)) && parsed.every((e) => own.includes(e.deviceId));
+        if (!subset) {
+          res.status(409).json({ error: "DEVICES_CHANGED", devices: theirs, ownDevices: own });
+          return;
+        }
+      }
+      selfTargets = parsed.map((e) => ({ deviceId: e.deviceId, userId: authUserId, ciphertext: e.ciphertext }));
+    }
+
+    // ── New chats: a new account has a daily limit, a restricted one cannot start any (TAD 15.3, 17.2). ──
+    const newAccount = Date.now() - me.createdAt.getTime() < 24 * 60 * 60 * 1000;
+    if (targetUserId && targetUserId !== authUserId && !control && (restricted || newAccount) && !(await haveTalked(authUserId, targetUserId))) {
+      if (restricted) {
+        res.status(403).json({ error: "ACCOUNT_RESTRICTED", message: "Your account can't start new chats right now." });
+        return;
+      }
+      if (await hitDurable("new_chat", authUserId, LIMITS.newChatPerDay, 86_400)) {
+        tooMany(res, "New accounts can start 50 chats a day. Try again tomorrow.");
+        return;
+      }
+    }
+
     // ── Idempotency: a retried send returns the original rows, inserts nothing, pushes nothing. ──
     const findExisting = () =>
       db
@@ -381,7 +496,7 @@ router.post("/send", async (req: Request, res: Response) => {
           ),
         );
 
-    if (clientMessageId) {
+    if (clientMessageId && !control) {
       // BE-5.5: the status row outlives the pending_messages rows (those are deleted on
       // delivery), so it is the authority on "was this already sent?". Without it a retry
       // after delivery would re-insert the message and the recipient would get it twice.
@@ -411,7 +526,8 @@ router.post("/send", async (req: Request, res: Response) => {
       }
     }
 
-    const expiresAt = new Date(Date.now() + MESSAGE_TTL_MS);
+    const expiresAt = new Date(Date.now() + (msgType === "call" ? CALL_TTL_MS : MESSAGE_TTL_MS));
+    targets = [...targets, ...selfTargets];
     let inserted;
     let sentStatus;
     try {
@@ -439,7 +555,7 @@ router.post("/send", async (req: Request, res: Response) => {
             createdAt: pendingMessages.createdAt,
           });
         const status =
-          clientMessageId && targetUserId
+          clientMessageId && targetUserId && !control
             ? await recordSent(tx, {
                 senderDeviceId: authDeviceId,
                 senderUserId: authUserId,
@@ -447,6 +563,7 @@ router.post("/send", async (req: Request, res: Response) => {
                 recipientUserId: targetUserId,
               })
             : null;
+        if (typeof mediaId === "string") await grantMedia(tx, mediaId, authUserId, targets.map((t) => t.deviceId));
         return { inserted: rows, sentStatus: status };
       }));
     } catch (err) {
@@ -488,6 +605,12 @@ router.post("/send", async (req: Request, res: Response) => {
       return { id: row.id, recipientDeviceId: row.recipientDeviceId, pushed };
     });
 
+    // Offline devices get a notification (never for machine messages, never for my own copies).
+    if (msgType !== "system" && targetUserId && targetUserId !== authUserId) {
+      const offline = rows.filter((r, i) => !r.pushed && targets[i]!.userId === targetUserId).map((r) => r.recipientDeviceId);
+      void notifyDevices({ kind: msgType === "call" ? "call" : "message", deviceIds: offline, recipientUserId: targetUserId, senderUserId: authUserId });
+    }
+
     res.json({
       success: true,
       duplicate: false,
@@ -499,6 +622,10 @@ router.post("/send", async (req: Request, res: Response) => {
     // Log the database's own reason (the missing table/column name) so a
     // stale schema is diagnosable from the log. Do not log the query or its
     // parameters: an insert carries the message ciphertext.
+    if (err instanceof MediaNotUsable) {
+      res.status(400).json({ error: "MEDIA_NOT_FOUND" });
+      return;
+    }
     const cause = (err as { cause?: unknown }).cause;
     const reason = cause instanceof Error ? cause.message : ((err as { name?: string }).name ?? "unknown");
     console.error("POST /relay/send error:", reason);
@@ -516,7 +643,12 @@ router.post("/poll", async (req: Request, res: Response) => {
     const authUserId = res.locals.auth!.sub;
     const authDeviceId = res.locals.auth!.deviceId;
     const { deviceId } = req.body as { deviceId?: string };
-    const targetDevice = deviceId || authDeviceId;
+    // Only the device itself may read its queue (the reply is the queue of one device).
+    if (deviceId !== undefined && deviceId !== authDeviceId) {
+      res.status(403).json({ error: "NOT_YOUR_DEVICE" });
+      return;
+    }
+    const targetDevice = authDeviceId;
 
     const db = getDb();
     const senderHash = await resolvePhoneHashForUser(authUserId, db);

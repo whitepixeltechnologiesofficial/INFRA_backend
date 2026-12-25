@@ -30,7 +30,7 @@ const apply = process.argv.includes("--apply");
 const db = getDb();
 const allUsers = await db.select({ id: users.id, phone: users.phoneNumber }).from(users);
 const ownerOf = new Map<string, string>(); // hash -> the user whose number it is
-for (const u of allUsers) ownerOf.set(phoneHash(u.phone), u.id);
+for (const u of allUsers) if (u.phone) ownerOf.set(phoneHash(u.phone), u.id);
 const rows = await db
 .select({ phoneHash: contactHashes.phoneHash, userId: contactHashes.userId })
 .from(contactHashes);

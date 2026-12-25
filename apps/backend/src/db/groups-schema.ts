@@ -17,6 +17,7 @@ import {
   pgTable,
   pgEnum,
   uuid,
+  text,
   customType,
   integer,
   timestamp,
@@ -67,6 +68,9 @@ export const groups = pgTable(
      *  Key rotation. Default 0 per Tech Arch §6.3. */
     senderKeyEpoch: integer("sender_key_epoch").notNull().default(0),
 
+    /** The epoch whose Group Key the name/icon/description are encrypted with. */
+    metadataEpoch: integer("metadata_epoch").notNull().default(0),
+
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -94,3 +98,13 @@ export const groupMembers = pgTable(
     primaryKey({ columns: [table.groupId, table.userId] }),
   ],
 );
+
+/** Joins, leaves, role changes: shown as system messages (PRD 11.8). No names, only ids. */
+export const groupEvents = pgTable("group_events", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  groupId: uuid("group_id").notNull().references(() => groups.id, { onDelete: "cascade" }),
+  kind: text("kind").notNull(),
+  actorUserId: uuid("actor_user_id"),
+  targetUserId: uuid("target_user_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

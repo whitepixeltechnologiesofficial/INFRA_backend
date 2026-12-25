@@ -8,6 +8,7 @@
 
 import { Router, Request, Response } from "express";
 import { eq } from "drizzle-orm";
+import { APP_NAME } from "@wpt/shared";
 import { getDb } from "../db/index.js";
 import { users } from "../db/users-schema.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -15,8 +16,10 @@ import {
   sanitizeProfileField,
   MAX_NAME_LENGTH,
   MAX_ABOUT_LENGTH,
-  MAX_PHOTO_LENGTH,
+  parsePhoto,
 } from "../middleware/validation.js";
+
+const DEFAULT_ABOUT = `Hey there! I'm using ${APP_NAME}`;
 
 const router: Router = Router();
 
@@ -42,10 +45,14 @@ router.post("/create", async (req: Request, res: Response) => {
     }
 
     const safeName = sanitizeProfileField(name, MAX_NAME_LENGTH);
-    const safePhoto = sanitizeProfileField(photo, MAX_PHOTO_LENGTH);
+    const safePhoto = photo === undefined ? null : parsePhoto(photo);
+    if (safePhoto === undefined) {
+      res.status(400).json({ error: "INVALID_PHOTO" });
+      return;
+    }
     const safeAbout =
       sanitizeProfileField(about, MAX_ABOUT_LENGTH) ||
-      "Hey there! I'm using ONB";
+      DEFAULT_ABOUT;
 
     if (!safeName) {
       res.status(400).json({ error: "name cannot be empty" });
@@ -59,7 +66,7 @@ router.post("/create", async (req: Request, res: Response) => {
       .update(users)
       .set({
         name: safeName,
-        photo: safePhoto ?? null,
+        photo: safePhoto,
         about: safeAbout,
         updatedAt: now,
       })
@@ -153,13 +160,27 @@ router.post("/update", async (req: Request, res: Response) => {
     const fields: Record<string, unknown> = { updatedAt: new Date() };
     if (name !== undefined) {
       const safe = sanitizeProfileField(name, MAX_NAME_LENGTH);
-      if (safe) fields.name = safe;
+      if (!safe) {
+        res.status(400).json({ error: "name cannot be empty" }); // PRD 20.2
+        return;
+      }
+      fields.name = safe;
     }
     if (photo !== undefined) {
-      fields.photo = sanitizeProfileField(photo, MAX_PHOTO_LENGTH) ?? null;
+      const safe = parsePhoto(photo);
+      if (safe === undefined) {
+        res.status(400).json({ error: "INVALID_PHOTO" });
+        return;
+      }
+      fields.photo = safe;
     }
     if (about !== undefined) {
-      fields.about = sanitizeProfileField(about, MAX_ABOUT_LENGTH) ?? "";
+      const safe = sanitizeProfileField(about, MAX_ABOUT_LENGTH);
+      if (!safe) {
+        res.status(400).json({ error: "about cannot be empty" }); // PRD 20.4
+        return;
+      }
+      fields.about = safe;
     }
 
     const [updated] = await db

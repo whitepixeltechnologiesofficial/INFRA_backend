@@ -13,10 +13,19 @@ import { Router, type Request, type Response } from "express";
 import { eq, and } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { blocks } from "../db/blocks-schema.js";
+import { contactHashes } from "../db/contact-hashes-schema.js";
 import { users } from "../db/users-schema.js";
 import { requireAuth } from "../middleware/auth.js";
 import { isValidE164 } from "../middleware/validation.js";
 import { phoneHash } from "../utils/phone-hash.js";
+import { presenceChanged } from "../ws/presence.js";
+import { isUuid } from "./helpers.js";
+
+/** The other person's phone hash, from { blockedPhone } or { userId } (someone who is not in my contacts). */
+async function targetHash(body: { blockedPhone?: unknown; userId?: unknown }): Promise<string | null> {
+  if (typeof body.blockedPhone === "string" && isValidE164(body.blockedPhone)) return phoneHash(body.blockedPhone);
+  return isUuid(body.userId) ? resolveSelfPhoneHash(body.userId) : null;
+}
 
 const router: Router = Router();
 
@@ -30,7 +39,7 @@ async function resolveSelfPhoneHash(authUserId: string): Promise<string | null> 
     .from(users)
     .where(eq(users.id, authUserId))
     .limit(1);
-  return row ? phoneHash(row.phoneNumber) : null;
+  return row?.phoneNumber ? phoneHash(row.phoneNumber) : null;
 }
 
 // ──────────────────────────────────────────────────
@@ -40,9 +49,8 @@ async function resolveSelfPhoneHash(authUserId: string): Promise<string | null> 
 router.post("/block", async (req: Request, res: Response) => {
   try {
     const authUserId = res.locals.auth!.sub;
-    const { blockedPhone } = req.body as { blockedPhone?: string };
-
-    if (!blockedPhone || typeof blockedPhone !== "string" || !isValidE164(blockedPhone)) {
+    const blockedHash = await targetHash(req.body as { blockedPhone?: unknown; userId?: unknown });
+    if (!blockedHash) {
       res.status(400).json({ error: "blockedPhone (E.164) is required" });
       return;
     }
@@ -54,7 +62,6 @@ router.post("/block", async (req: Request, res: Response) => {
       return;
     }
 
-    const blockedHash = phoneHash(blockedPhone);
     if (blockedHash === selfHash) {
       res.status(400).json({ error: "CANNOT_BLOCK_SELF" });
       return;
@@ -70,6 +77,7 @@ router.post("/block", async (req: Request, res: Response) => {
       })
       .onConflictDoNothing();
 
+    void presenceChanged(authUserId).catch(() => undefined); // online / last seen disappear at once
     res.json({ success: true, blockedPhoneHash: blockedHash });
 
   } catch {
@@ -90,7 +98,7 @@ router.post("/block", async (req: Request, res: Response) => {
 router.post("/unblock", async (req: Request, res: Response) => {
   try {
     const authUserId = res.locals.auth!.sub;
-    const body = req.body as { blockedPhone?: string; blockedPhoneHash?: string };
+    const body = req.body as { blockedPhone?: string; blockedPhoneHash?: string; userId?: string };
 
     const selfHash = await resolveSelfPhoneHash(authUserId);
     if (!selfHash) {
@@ -104,12 +112,13 @@ router.post("/unblock", async (req: Request, res: Response) => {
     if (typeof body.blockedPhoneHash === "string" && body.blockedPhoneHash.length > 0) {
       // Raw hash provided (from /list) — use directly.
       blockedHash = body.blockedPhoneHash;
-    } else if (
-      typeof body.blockedPhone === "string" &&
-      body.blockedPhone.length > 0 &&
-      isValidE164(body.blockedPhone)
-    ) {
-      blockedHash = phoneHash(body.blockedPhone);
+    } else if (body.blockedPhone || body.userId) {
+      const h = await targetHash(body);
+      if (!h) {
+        res.status(400).json({ error: "Provide blockedPhone (E.164) or blockedPhoneHash" });
+        return;
+      }
+      blockedHash = h;
     } else {
       res.status(400).json({ error: "Provide blockedPhone (E.164) or blockedPhoneHash" });
       return;
@@ -141,9 +150,8 @@ router.post("/unblock", async (req: Request, res: Response) => {
 router.post("/check", async (req: Request, res: Response) => {
   try {
     const authUserId = res.locals.auth!.sub;
-    const { blockedPhone } = req.body as { blockedPhone?: string };
-
-    if (!blockedPhone || typeof blockedPhone !== "string" || !isValidE164(blockedPhone)) {
+    const blockedHash = await targetHash(req.body as { blockedPhone?: unknown; userId?: unknown });
+    if (!blockedHash) {
       res.status(400).json({ error: "blockedPhone (E.164) is required" });
       return;
     }
@@ -155,7 +163,6 @@ router.post("/check", async (req: Request, res: Response) => {
       return;
     }
 
-    const blockedHash = phoneHash(blockedPhone);
 
     const [row] = await db
       .select({ blockedPhoneHash: blocks.blockedPhoneHash })
@@ -192,11 +199,17 @@ router.post("/list", async (_req: Request, res: Response) => {
     }
 
     const rows = await db
-      .select({ blockedPhoneHash: blocks.blockedPhoneHash })
+      .select({ blockedPhoneHash: blocks.blockedPhoneHash, userId: users.id, name: users.name })
       .from(blocks)
+      .leftJoin(contactHashes, eq(contactHashes.phoneHash, blocks.blockedPhoneHash))
+      .leftJoin(users, eq(users.id, contactHashes.userId))
       .where(eq(blocks.blockerPhoneHash, selfHash));
 
-    res.json({ blockedPhoneHashes: rows.map((r) => r.blockedPhoneHash) });
+    res.json({
+      blockedPhoneHashes: rows.map((r) => r.blockedPhoneHash),
+      // Name and id only while that person still has an account.
+      blocked: rows,
+    });
 
   } catch {
 

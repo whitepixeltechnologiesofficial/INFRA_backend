@@ -13,7 +13,9 @@
 import { Router, type Request, type Response } from "express";
 import { eq, desc } from "drizzle-orm";
 import { getDb } from "../db/index.js";
-import { reports } from "../db/reports-schema.js";
+import { reportReasonCategory, reports } from "../db/reports-schema.js";
+import { groupMembers } from "../db/groups-schema.js";
+import { LIMITS, hitDurable, tooMany } from "../services/limits.js";
 import { reportEvidence } from "../db/report-evidence-schema.js";
 import { users } from "../db/users-schema.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -45,7 +47,7 @@ async function resolveSelfPhoneHash(authUserId: string): Promise<string | null> 
     .from(users)
     .where(eq(users.id, authUserId))
     .limit(1);
-  return row ? phoneHash(row.phoneNumber) : null;
+  return row?.phoneNumber ? phoneHash(row.phoneNumber) : null;
 }
 
 // ──────────────────────────────────────────────────
@@ -58,40 +60,71 @@ async function resolveSelfPhoneHash(authUserId: string): Promise<string | null> 
 //     createdAt?: string;           // ISO timestamp of the message
 //   }>
 // }
-//
-// KNOWN GAP (BE-R2.5 review, F6): `reason` is accepted and validated by the
-// client's request shape but is NOT persisted — the reports table has no
-// corresponding column, so a reporter's stated reason is silently discarded.
-// Adding the column is a product decision (what is retained, for how long, and
-// whether it is PII in a moderation context), so it is recorded rather than
-// changed here. The parameter is underscore-prefixed to make the drop explicit
-// at the call site instead of leaving a live-looking binding that does nothing.
 // ──────────────────────────────────────────────────
 router.post("/file", fileReportLimit, async (req: Request, res: Response) => {
   try {
     const authUserId = res.locals.auth!.sub;
 
-    const { reportedPhone, reason: _reason, messages } = req.body as {
-
+    const { reportedPhone, reportedUserId, reportedGroupId, category, reason, messages } = req.body as {
+      /** Exactly one of these three. */
       reportedPhone?: string;
+      reportedUserId?: string;
+      reportedGroupId?: string;
+      /** PRD 19.5: the reason the user picked. */
+      category?: string;
+      /** Optional extra words, max 500 characters. */
       reason?: string;
       messages?: Array<{ content: string; createdAt?: string }>;
     };
 
-    if (!reportedPhone || typeof reportedPhone !== "string" || !isValidE164(reportedPhone)) {
+    if (category !== undefined && !(reportReasonCategory.enumValues as readonly string[]).includes(category)) {
+      res.status(400).json({ error: "INVALID_CATEGORY", allowed: reportReasonCategory.enumValues });
+      return;
+    }
+    const target = [reportedPhone, reportedUserId, reportedGroupId].filter((v) => v !== undefined).length;
+    if (target !== 1 || (reportedPhone !== undefined && !isValidE164(reportedPhone))) {
       res.status(400).json({ error: "reportedPhone (E.164) is required" });
+      return;
+    }
+    if ((reportedUserId !== undefined && !UUID_RE.test(String(reportedUserId))) || (reportedGroupId !== undefined && !UUID_RE.test(String(reportedGroupId)))) {
+      res.status(400).json({ error: "INVALID_TARGET" });
       return;
     }
 
     const db = getDb();
+    if (await hitDurable("report", authUserId, LIMITS.reportPerHour, 3600)) {
+      tooMany(res, "You can send 5 reports an hour. Please try again later.");
+      return;
+    }
     const selfHash = await resolveSelfPhoneHash(authUserId);
     if (!selfHash) {
       res.status(404).json({ error: "User not found" });
       return;
     }
 
-    const reportedHash = phoneHash(reportedPhone);
-    if (reportedHash === selfHash) {
+    // A group is answered for by its owner (or, without one, its longest-serving admin).
+    let reportedHash: string | null = reportedPhone ? phoneHash(reportedPhone) : null;
+    if (!reportedHash) {
+      let userId = reportedUserId ?? null;
+      if (reportedGroupId) {
+        const members = await db
+          .select({ userId: groupMembers.userId, role: groupMembers.role })
+          .from(groupMembers)
+          .where(eq(groupMembers.groupId, reportedGroupId))
+          .orderBy(groupMembers.role, groupMembers.joinedAt);
+        if (!members.some((m) => m.userId === authUserId)) {
+          res.status(404).json({ error: "GROUP_NOT_FOUND" });
+          return;
+        }
+        userId = members[0]!.userId;
+      }
+      reportedHash = await resolveSelfPhoneHash(userId!);
+      if (!reportedHash) {
+        res.status(404).json({ error: "REPORTED_USER_NOT_FOUND" });
+        return;
+      }
+    }
+    if (reportedHash === selfHash && !reportedGroupId) {
       res.status(400).json({ error: "CANNOT_REPORT_SELF" });
       return;
     }
@@ -102,7 +135,10 @@ router.post("/file", fileReportLimit, async (req: Request, res: Response) => {
         .insert(reports)
         .values({
           reporterPhoneHash: selfHash,
-          reportedPhoneHash: reportedHash,
+          reportedPhoneHash: reportedHash!,
+          reportedGroupId: reportedGroupId ?? null,
+          reasonCategory: (category ?? "other") as (typeof reportReasonCategory.enumValues)[number],
+          reasonDetail: typeof reason === "string" && reason.trim() ? reason.trim().slice(0, 500) : null,
           status: "pending",
           // Evidence purge rule S15.4: expires 30 days after submission
           // (created_at defaults to now at insert). DB trigger

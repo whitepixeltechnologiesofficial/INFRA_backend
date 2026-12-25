@@ -1,3 +1,6 @@
+/** The product name, in ONE place. "Sealine" is a placeholder: change it here to rename every screen, push and SMS. */
+export const APP_NAME = "Sealine";
+
 export const API_VERSION = "v1";
 
 // Real-time transport per §-table: WebSocket (Socket.IO/ws) primary,

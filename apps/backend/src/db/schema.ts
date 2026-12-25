@@ -20,3 +20,6 @@ export { pushTokens } from "./push-tokens-schema.js";
 export { chatMutes } from "./chat-mutes-schema.js";
 export { rateLimitCounters } from "./rate-limit-counters-schema.js";
 export { contactMatches } from "./contact-matches-schema.js";
+export { groups, groupMembers, groupEvents } from "./groups-schema.js";
+export { mediaObjects, mediaGrants } from "./media-schema.js";
+export { smsGatewayState } from "./sms-gateway-state-schema.js";

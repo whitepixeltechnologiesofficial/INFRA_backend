@@ -252,8 +252,11 @@ export type RotateRefreshTokenResult =
 export async function rotateRefreshToken(
   rawToken: string,
   dbParam?: AppDbLike,
+  /** Random id the app keeps until it has the answer. The same id again = a retry, not theft. */
+  attemptId?: string,
 ): Promise<RotateRefreshTokenResult> {
   const db = dbParam ?? getDb();
+  const attemptHash = attemptId ? createHash("sha256").update(attemptId).digest("hex") : null;
   const tokenLookup = lookupKey(rawToken);
   const now = new Date();
 
@@ -267,6 +270,8 @@ export async function rotateRefreshToken(
       rotatedAt: sessions.rotatedAt,
       expiresAt: sessions.refreshTokenExpiresAt,
       tokenFamilyId: sessions.tokenFamilyId,
+      rotationAttemptHash: sessions.rotationAttemptHash,
+      replacedBySessionId: sessions.replacedBySessionId,
     })
     .from(sessions)
     .where(eq(sessions.tokenLookup, tokenLookup))
@@ -276,6 +281,33 @@ export async function rotateRefreshToken(
 
   const tokenMatches = await bcrypt.compare(rawToken, row.refreshTokenHash);
   if (!tokenMatches) return { status: "invalid" };
+
+  // The app never got the answer to this very refresh and asks again. Allowed
+  // only while the token we issued then was never used; it is replaced now.
+  if (row.rotatedAt !== null && attemptHash && row.rotationAttemptHash === attemptHash && row.replacedBySessionId) {
+    const replaced = await db
+      .update(sessions)
+      .set({ revokedAt: now, rotatedAt: now })
+      .where(
+        and(eq(sessions.id, row.replacedBySessionId), isNull(sessions.rotatedAt), isNull(sessions.revokedAt)),
+      );
+    if ((replaced.rowCount ?? 0) === 1) {
+      const next = await issueRefreshToken({
+        userId: row.userId,
+        deviceId: row.deviceId,
+        db,
+        tokenFamilyId: row.tokenFamilyId ?? undefined,
+      });
+      await db.update(sessions).set({ replacedBySessionId: next.sessionId }).where(eq(sessions.id, row.sessionId));
+      return {
+        status: "ok",
+        refreshToken: next.refreshToken,
+        sessionId: next.sessionId,
+        userId: row.userId,
+        deviceId: row.deviceId,
+      };
+    }
+  }
 
   // Reuse: this exact token was already rotated. Revoke the entire family.
   if (row.rotatedAt !== null) {
@@ -292,7 +324,7 @@ export async function rotateRefreshToken(
   // requests are separated: only one can flip `rotated_at` from NULL.
   const claim = await db
     .update(sessions)
-    .set({ rotatedAt: now })
+    .set({ rotatedAt: now, rotationAttemptHash: attemptHash })
     .where(
       and(
         eq(sessions.id, row.sessionId),
