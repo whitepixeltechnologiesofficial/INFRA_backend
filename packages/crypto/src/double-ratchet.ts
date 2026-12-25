@@ -52,6 +52,26 @@ const CHAIN_INFO = "WPT-DR-chain";
 const MESSAGE_INFO = "WPT-DR-msg";
 const KEY_LENGTH = 32;
 const MAX_SKIP = 1000; // cap stored skipped-message keys to avoid unbounded memory (DoS guard)
+/** Across ALL chains of one session. The oldest keys are dropped first. */
+const MAX_STORED_SKIPPED = 2000;
+
+/**
+ * Bytes authenticated with every message: the X3DH associated data (both
+ * identity keys) plus the header, so a relay cannot change the ratchet key or
+ * the counters, or replay a ciphertext into another session (Double Ratchet
+ * spec section 3.4, CONCAT(AD, header)).
+ */
+export function ratchetAad(associatedData: Uint8Array, header: RatchetMessage["header"]): Uint8Array {
+  const out = new Uint8Array(associatedData.length + 32 + 8);
+  out.set(associatedData, 0);
+  out.set(header.ratchetKey, associatedData.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(associatedData.length + 32, header.messageNumber, false);
+  view.setUint32(associatedData.length + 36, header.previousChainLength, false);
+  return out;
+}
+
+const NO_AD = new Uint8Array(0);
 
 function kdfRootKey(rootKey: Uint8Array, dhOutput: Uint8Array): { rootKey: Uint8Array; chainKey: Uint8Array } {
   const output = deriveKeys(dhOutput, ROOT_INFO, KEY_LENGTH * 2, rootKey);
@@ -113,6 +133,7 @@ export function initRatchet(
 export function ratchetEncrypt(
   state: RatchetState,
   plaintext: Uint8Array,
+  associatedData: Uint8Array = NO_AD,
 ): { state: RatchetState; message: RatchetMessage } {
   if (!state.sendingChainKey) {
     throw new Error("ratchetEncrypt: no sending chain established yet");
@@ -125,7 +146,7 @@ export function ratchetEncrypt(
     messageNumber: state.sendMessageNumber,
     previousChainLength: state.previousChainLength,
   };
-  const ciphertext = aeadEncrypt(messageKey, nonce, plaintext);
+  const ciphertext = aeadEncrypt(messageKey, nonce, plaintext, ratchetAad(associatedData, header));
 
   const newState: RatchetState = {
     ...state,
@@ -139,11 +160,13 @@ export function ratchetEncrypt(
 export function ratchetDecrypt(
   state: RatchetState,
   message: RatchetMessage,
+  associatedData: Uint8Array = NO_AD,
 ): { state: RatchetState; plaintext: Uint8Array } {
+  const aad = ratchetAad(associatedData, message.header);
   const id = skippedKeyId(message.header.ratchetKey, message.header.messageNumber);
   const skippedKey = state.skippedMessageKeys.get(id);
   if (skippedKey) {
-    const plaintext = aeadDecrypt(skippedKey, message.nonce, message.ciphertext);
+    const plaintext = aeadDecrypt(skippedKey, message.nonce, message.ciphertext, aad);
     const newSkipped = new Map(state.skippedMessageKeys);
     newSkipped.delete(id);
     return { state: { ...state, skippedMessageKeys: newSkipped }, plaintext };
@@ -164,7 +187,7 @@ export function ratchetDecrypt(
     throw new Error("ratchetDecrypt: no receiving chain established");
   }
   const { chainKey, messageKey } = kdfChainKey(workingState.receivingChainKey);
-  const plaintext = aeadDecrypt(messageKey, message.nonce, message.ciphertext);
+  const plaintext = aeadDecrypt(messageKey, message.nonce, message.ciphertext, aad);
 
   const newState: RatchetState = {
     ...workingState,
@@ -190,6 +213,10 @@ function skipMessageKeys(state: RatchetState, until: number): RatchetState {
     newSkipped.set(skippedKeyId(state.receivingRatchetKey!, messageNumber), stepped.messageKey);
     chainKey = stepped.chainKey;
     messageNumber += 1;
+  }
+  // A Map keeps insertion order, so the first keys are the oldest.
+  while (newSkipped.size > MAX_STORED_SKIPPED) {
+    newSkipped.delete(newSkipped.keys().next().value as string);
   }
 
   return { ...state, receivingChainKey: chainKey, receiveMessageNumber: messageNumber, skippedMessageKeys: newSkipped };

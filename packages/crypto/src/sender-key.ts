@@ -61,6 +61,8 @@ const CHAIN_INFO = "WPT-SK-chain";
 const MESSAGE_INFO = "WPT-SK-msg";
 const KEY_LENGTH = 32;
 const MAX_SKIP = 1000;
+const MAX_STORED_SKIPPED = 2000;
+const NO_CONTEXT = new Uint8Array(0);
 
 function kdfChainKey(chainKey: Uint8Array): { chainKey: Uint8Array; messageKey: Uint8Array } {
   return {
@@ -69,14 +71,24 @@ function kdfChainKey(chainKey: Uint8Array): { chainKey: Uint8Array; messageKey: 
   };
 }
 
-/** Binds ciphertext + nonce + iteration together so a signature can't be replayed onto a different message. */
-function signingPayload(ciphertext: Uint8Array, nonce: Uint8Array, iteration: number): Uint8Array {
+/**
+ * Binds ciphertext + nonce + iteration + context together so a signature can't
+ * be replayed onto a different message. `context` names the group, the sender
+ * device and the key, so a member cannot move a message to another group.
+ */
+function signingPayload(
+  ciphertext: Uint8Array,
+  nonce: Uint8Array,
+  iteration: number,
+  context: Uint8Array,
+): Uint8Array {
   const iterBytes = new Uint8Array(4);
   new DataView(iterBytes.buffer).setUint32(0, iteration, false);
-  const out = new Uint8Array(ciphertext.length + nonce.length + iterBytes.length);
+  const out = new Uint8Array(ciphertext.length + nonce.length + iterBytes.length + context.length);
   out.set(ciphertext, 0);
   out.set(nonce, ciphertext.length);
   out.set(iterBytes, ciphertext.length + nonce.length);
+  out.set(context, ciphertext.length + nonce.length + iterBytes.length);
   return out;
 }
 
@@ -115,6 +127,7 @@ export function receiveSenderKeyDistribution(message: SenderKeyDistributionMessa
 export function senderKeyEncrypt(
   state: SenderKeyState,
   plaintext: Uint8Array,
+  context: Uint8Array = NO_CONTEXT,
 ): { state: SenderKeyState; message: SenderKeyMessage } {
   if (!state.signingKeyPair.privateKey) {
     throw new Error("senderKeyEncrypt: no private signing key — this isn't your own sender key");
@@ -122,8 +135,8 @@ export function senderKeyEncrypt(
 
   const { chainKey, messageKey } = kdfChainKey(state.chainKey);
   const nonce = randomNonce();
-  const ciphertext = aeadEncrypt(messageKey, nonce, plaintext);
-  const signature = sign(state.signingKeyPair.privateKey, signingPayload(ciphertext, nonce, state.iteration));
+  const ciphertext = aeadEncrypt(messageKey, nonce, plaintext, context);
+  const signature = sign(state.signingKeyPair.privateKey, signingPayload(ciphertext, nonce, state.iteration, context));
 
   const message: SenderKeyMessage = { iteration: state.iteration, ciphertext, nonce, signature };
   const newState: SenderKeyState = { ...state, chainKey, iteration: state.iteration + 1 };
@@ -134,10 +147,11 @@ export function senderKeyEncrypt(
 export function senderKeyDecrypt(
   state: SenderKeyState,
   message: SenderKeyMessage,
+  context: Uint8Array = NO_CONTEXT,
 ): { state: SenderKeyState; plaintext: Uint8Array } {
   const signatureValid = verify(
     state.signingKeyPair.publicKey,
-    signingPayload(message.ciphertext, message.nonce, message.iteration),
+    signingPayload(message.ciphertext, message.nonce, message.iteration, context),
     message.signature,
   );
   if (!signatureValid) {
@@ -147,7 +161,7 @@ export function senderKeyDecrypt(
   const id = String(message.iteration);
   const skippedKey = state.skippedMessageKeys.get(id);
   if (skippedKey) {
-    const plaintext = aeadDecrypt(skippedKey, message.nonce, message.ciphertext);
+    const plaintext = aeadDecrypt(skippedKey, message.nonce, message.ciphertext, context);
     const newSkipped = new Map(state.skippedMessageKeys);
     newSkipped.delete(id);
     return { state: { ...state, skippedMessageKeys: newSkipped }, plaintext };
@@ -172,8 +186,12 @@ export function senderKeyDecrypt(
     iteration += 1;
   }
 
+  while (newSkipped.size > MAX_STORED_SKIPPED) {
+    newSkipped.delete(newSkipped.keys().next().value as string);
+  }
+
   const { chainKey: nextChainKey, messageKey } = kdfChainKey(chainKey);
-  const plaintext = aeadDecrypt(messageKey, message.nonce, message.ciphertext);
+  const plaintext = aeadDecrypt(messageKey, message.nonce, message.ciphertext, context);
 
   const newState: SenderKeyState = {
     ...state,
