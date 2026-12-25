@@ -17,7 +17,7 @@
 import { and, eq, inArray, gt, sql } from "drizzle-orm";
 import type { AppDbLike } from "./index.js";
 import { messageStatus, type MessageState } from "./message-status-schema.js";
-import { pushToDevice } from "../ws/socket-registry.js";
+import { pushToUser } from "../ws/socket-registry.js";
 
 export const STATUS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -236,13 +236,14 @@ export async function resetFailedToSent(
   return row ?? null;
 }
 
-/** Sender catch-up after being offline. Only ever the caller's own device's messages. */
+/** Sender catch-up after being offline. Only ever the caller's own messages. */
 export async function listForSender(
   db: AppDbLike,
-  senderDeviceId: string,
+  senderUserId: string,
   opts: { clientMessageIds?: string[]; since?: Date },
 ): Promise<StatusRow[]> {
-  const conds = [eq(messageStatus.senderDeviceId, senderDeviceId), gt(messageStatus.expiresAt, new Date())];
+  // By account, not by device: the phone also shows the state of what I wrote in the browser.
+  const conds = [eq(messageStatus.senderUserId, senderUserId), gt(messageStatus.expiresAt, new Date())];
   if (opts.clientMessageIds?.length) conds.push(inArray(messageStatus.clientMessageId, opts.clientMessageIds));
   if (opts.since) conds.push(gt(messageStatus.updatedAt, opts.since));
   return db
@@ -259,5 +260,5 @@ export async function listForSender(
  * row is durable and the sender catches up via POST /relay/status/sync.
  */
 export function pushStatusToSender(row: StatusRow): boolean {
-  return pushToDevice(row.senderUserId, row.senderDeviceId, "message_status", toStatusEvent(row));
+  return pushToUser(row.senderUserId, "message_status", toStatusEvent(row));
 }

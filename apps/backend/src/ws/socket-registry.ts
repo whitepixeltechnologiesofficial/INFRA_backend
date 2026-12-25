@@ -167,3 +167,11 @@ export function pushToDevice(
 export function notifyAccountStatus(userId: string): void {
   ioRef?.to(`user:${userId}`).emit("account_changed");
 }
+
+/** Push to every connected device of a user. True when at least one is connected. */
+export function pushToUser(userId: string, event: string, payload: unknown): boolean {
+  const set = connections.get(userId);
+  if (!ioRef || !set) return false;
+  for (const entry of set) ioRef.to(entry.socketId).emit(event, payload);
+  return set.size > 0;
+}

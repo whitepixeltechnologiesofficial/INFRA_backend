@@ -88,6 +88,35 @@ router.post("/read", async (req: Request, res: Response) => {
   }
 });
 
+// ── POST /relay/status/read-many ── Body: { items: { senderDeviceId, clientMessageId }[] (1..200) }
+// Opening a chat with 80 unread messages is one request, not 80.
+router.post("/read-many", async (req: Request, res: Response) => {
+  try {
+    const authUserId = res.locals.auth!.sub;
+    const items = (req.body as { items?: unknown }).items;
+    if (
+      !Array.isArray(items) || items.length === 0 || items.length > 200 ||
+      !items.every((i: { senderDeviceId?: unknown; clientMessageId?: unknown } | null) =>
+        !!i && typeof i.senderDeviceId === "string" && UUID_RE.test(i.senderDeviceId) && typeof i.clientMessageId === "string" && UUID_RE.test(i.clientMessageId))
+    ) {
+      res.status(400).json({ error: "INVALID_ITEMS" });
+      return;
+    }
+    let changed = 0;
+    for (const i of items as { senderDeviceId: string; clientMessageId: string }[]) {
+      const row = await escalate(getDb(), { ...i, senderDeviceId: i.senderDeviceId, clientMessageId: i.clientMessageId, to: "read", recipientUserId: authUserId });
+      if (row) {
+        changed++;
+        pushStatusToSender(row);
+      }
+    }
+    res.json({ success: true, changed });
+  } catch {
+    console.error("POST /relay/status/read-many error");
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 // ── POST /relay/status/failed ── Body: { clientMessageId, reason? }
 // The SENDER reports that bounded retries were exhausted for a message the
 // server had already accepted (e.g. the response was lost). A message that
@@ -130,7 +159,7 @@ router.post("/failed", async (req: Request, res: Response) => {
 // after 30 days): the client keeps whatever it shows locally.
 router.post("/sync", async (req: Request, res: Response) => {
   try {
-    const authDeviceId = res.locals.auth!.deviceId;
+    const authUserId = res.locals.auth!.sub;
     const { clientMessageIds, since } = req.body as { clientMessageIds?: unknown; since?: unknown };
 
     let ids: string[] | undefined;
@@ -161,7 +190,7 @@ router.post("/sync", async (req: Request, res: Response) => {
 
     // Captured BEFORE the query so a change landing mid-request is re-sent next time, never lost.
     const serverTime = new Date();
-    const rows = await listForSender(getDb(), authDeviceId, { clientMessageIds: ids, since: sinceDate });
+    const rows = await listForSender(getDb(), authUserId, { clientMessageIds: ids, since: sinceDate });
     res.json({ statuses: rows.map(toStatusEvent), serverTime: serverTime.toISOString() });
   } catch {
     console.error("POST /relay/status/sync error");
