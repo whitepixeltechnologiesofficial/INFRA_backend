@@ -59,14 +59,23 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: pnpm install --frozen-lockfile
+      # Nothing of the app changed, only the test: use the same build again.
+      - uses: actions/cache@v4
+        id: apk
+        with:
+          path: apps/mobile/android/app/build/outputs/apk/release
+          key: test-apk-${{ hashFiles('apps/mobile/app/**', 'apps/mobile/lib/**', 'apps/mobile/components/**', 'apps/mobile/modules/**', 'apps/mobile/assets/**', 'apps/mobile/app.json', 'apps/mobile/app.config.js', 'apps/mobile/metro.config.js', 'packages/*/src/**', 'pnpm-lock.yaml', '.npmrc') }}
       - name: Native project
+        if: steps.apk.outputs.cache-hit != 'true'
         working-directory: apps/mobile
         # The real app refuses http. Only this test copy may use it, for the backend on this machine.
         run: |
           sed -i 's/"usesCleartextTraffic": false/"usesCleartextTraffic": true/' app.json
           npx expo prebuild --platform android --no-install
       - uses: gradle/actions/setup-gradle@v4
+        if: steps.apk.outputs.cache-hit != 'true'
       - name: Build
+        if: steps.apk.outputs.cache-hit != 'true'
         working-directory: apps/mobile/android
         env:
           EXPO_PUBLIC_BACKEND_URL: http://localhost:4000
@@ -91,7 +100,7 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          cores: 3
+          cores: 4
           ram-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front emulated
           disable-animations: true

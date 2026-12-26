@@ -66,10 +66,21 @@ function screen(): Node[] {
 }
 type What = string | RegExp;
 const fits = (n: Node, w: What) => (typeof w === 'string' ? n.text === w || n.label === w : w.test(n.text) || w.test(n.label));
+const notResponding: string[] = [];
 async function find(w: What, ms = 20_000): Promise<Node | null> {
   const end = Date.now() + ms;
   for (;;) {
-    const hit = screen().filter((n) => n.h > 0 && fits(n, w)).at(-1);
+    const now = screen();
+    // The virtual phone is slow right after its start; its own launcher then complains.
+    const stuck = now.find((n) => /isn't responding/.test(n.text));
+    if (stuck) {
+      if (/Sealine/.test(stuck.text)) notResponding.push(stuck.text);
+      const wait = now.find((n) => n.text === 'Wait');
+      if (wait) shell(`input tap ${Math.round(wait.x)} ${Math.round(wait.y)}`);
+      await sleep(1500);
+      continue;
+    }
+    const hit = now.filter((n) => n.h > 0 && fits(n, w)).at(-1);
     if (hit) return hit;
     if (Date.now() > end) return null;
     await sleep(400);
@@ -97,6 +108,8 @@ const crashes = () => {
 try {
   section('start');
   bridge();
+  shell('settings put global hide_error_dialogs 1');
+  await sleep(20_000); // let the virtual phone settle
   for (const p of ['POST_NOTIFICATIONS', 'RECORD_AUDIO', 'CAMERA', 'READ_CONTACTS', 'BLUETOOTH_CONNECT']) shell(`pm grant ${APP} android.permission.${p} 2>/dev/null || true`);
   adb('logcat', '-c');
   shell('settings put secure show_ime_with_hard_keyboard 0');
@@ -226,7 +239,7 @@ try {
   await tap('Log out');
   check('back at the start', await sees('Get started', 30_000), words());
   check('the chats are gone from the disk', shell(`find /data/data/${APP} -name 'chats.db'`).trim() === '' || !adbRaw('exec-out', 'cat', db).includes('Bala'));
-  check('no crash', crashes().length === 0, crashes());
+  check('no crash, never stuck', crashes().length === 0 && notResponding.length === 0, [crashes(), notResponding]);
 } catch (e) {
   check('the run did not stop early', false, [e instanceof Error ? e.message.slice(0, 700) : e, crashes()]);
 }
