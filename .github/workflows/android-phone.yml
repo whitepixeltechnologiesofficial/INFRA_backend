@@ -1,0 +1,98 @@
+name: Android app on a virtual phone
+
+# Installs the finished app on a virtual Android phone and uses it like a person:
+# sign up by SMS, chat, voice message, calls with a browser, kill, start, log out.
+on:
+  push:
+    branches: [launch/v1-complete]
+    paths:
+      - 'apps/mobile/**'
+      - 'packages/**'
+      - '.github/workflows/android-phone.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: android-phone-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  phone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PORT: '4000'
+      DATABASE_URL: postgres://postgres@127.0.0.1:5432/wpt_rebuild_check
+      REBUILD_ADMIN_URL: postgres://postgres@127.0.0.1:5432/postgres
+      # Made-up values, only for this test run.
+      JWT_SECRET: ci-only-jwt-secret-000000000000000000000000
+      DASHBOARD_JWT_SECRET: ci-only-dashboard-secret-0000000000000000
+      OTP_HMAC_SECRET: ci-only-code-secret-00000000000000000000000
+      GLOBAL_SALT: ci-only-salt-0000000000000000000000000000
+      SMS_GATEWAY_NUMBER: '+919876543210'
+      SMS_GATEWAY_WEBHOOK_SECRET: ci-only-gateway-secret
+      CORS_ORIGIN: http://localhost:3000
+      TRUST_PROXY: '1'
+      BACKGROUND_JOBS: 'off'
+      ALLOW_DESTRUCTIVE_DB: '1'
+      MEDIA_DIR: /tmp/media
+      BACKEND_URL: http://localhost:4000
+      CHROME: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: pnpm install --frozen-lockfile
+      - name: Native project
+        working-directory: apps/mobile
+        # The real app refuses http. Only this test copy may use it, for the backend on this machine.
+        run: |
+          sed -i 's/"usesCleartextTraffic": false/"usesCleartextTraffic": true/' app.json
+          npx expo prebuild --platform android --no-install
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        working-directory: apps/mobile/android
+        env:
+          EXPO_PUBLIC_BACKEND_URL: http://localhost:4000
+          EXPO_PUBLIC_GLOBAL_SALT: ci-only-salt-0000000000000000000000000000
+        run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=x86_64
+      - name: Backend and web app
+        run: |
+          (cd apps/backend && node scripts/db-rebuild-check.mjs && pnpm run build && NODE_ENV=test nohup node dist/index.js > /tmp/backend.log 2>&1 &)
+          (cd apps/web && NODE_ENV=production NEXT_PUBLIC_BACKEND_URL=http://localhost:4000 pnpm run build)
+          cd apps/web && NODE_ENV=production nohup npx next start -p 3000 > /tmp/web.log 2>&1 &
+          for i in $(seq 120); do curl -sf localhost:4000/api/v1/health >/dev/null && curl -sf localhost:3000 >/dev/null && exit 0; sleep 1; done
+          tail -20 /tmp/backend.log /tmp/web.log; exit 1
+      - name: Let the emulator use the processor's help
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Use the app
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 3
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front emulated
+          disable-animations: true
+          script: bash apps/mobile/e2e/android.sh
