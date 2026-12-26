@@ -1,0 +1,59 @@
+name: Android app
+
+# Builds an installable test app (APK) of the phone app. Runs on the launch
+# branch and by hand. Download it from the run's page, under "Artifacts".
+# It is signed with a debug key: for testing on phones, not for the Play Store.
+on:
+  push:
+    branches:
+      - launch/v1-complete
+    paths:
+      - 'apps/mobile/**'
+      - 'packages/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+    inputs:
+      backend_url:
+        description: 'Backend address (https://...)'
+        required: false
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: pnpm install --frozen-lockfile
+      - name: Native project
+        working-directory: apps/mobile
+        run: npx expo prebuild --platform android --no-install
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        working-directory: apps/mobile/android
+        env:
+          # Set these under Settings > Secrets and variables > Actions > Variables.
+          EXPO_PUBLIC_BACKEND_URL: ${{ inputs.backend_url || vars.EXPO_PUBLIC_BACKEND_URL }}
+          EXPO_PUBLIC_GLOBAL_SALT: ${{ vars.EXPO_PUBLIC_GLOBAL_SALT }}
+          EXPO_PUBLIC_WEB_URL: ${{ vars.EXPO_PUBLIC_WEB_URL }}
+        run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phone-app-apk
+          path: apps/mobile/android/app/build/outputs/apk/release/*.apk
+          retention-days: 14
