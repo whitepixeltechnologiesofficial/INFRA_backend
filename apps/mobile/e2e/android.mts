@@ -226,7 +226,10 @@ try {
     const v = document.querySelector<HTMLVideoElement>('video.call-remote');
     return !!v && v.videoWidth > 0 && v.getVideoPlaybackQuality().totalVideoFrames > 10;
   }, null, { timeout: 25_000 }).then(() => true, () => false);
-  check("the browser sees the phone's camera picture move", moving);
+  check("the browser sees the phone's camera picture move", moving, [
+    await page.evaluate(() => [...document.querySelectorAll('video')].map((v) => [v.className, v.videoWidth, v.getVideoPlaybackQuality().totalVideoFrames])),
+    adb('logcat', '-d').split('\n').filter((l) => /Camera(Capturer|Enumer|Device|2Session|1Session|Session)|WebRTCModule|CameraService.*(ERROR|Error)|CAMERA_/i.test(l)).map((l) => l.slice(31)).slice(-14),
+  ]);
   await page.locator('.call').getByLabel('Hang up').click();
   check('ended by the browser', await sees(/^Message Bala Raj/), await words());
 
