@@ -60,7 +60,7 @@ jobs:
         if: steps.apk.outputs.cache-hit != 'true'
         with:
           path: apps/mobile/android/app/build/outputs/apk/release
-          key: test-apk-${{ hashFiles('apps/mobile/app/**', 'apps/mobile/lib/**', 'apps/mobile/components/**', 'apps/mobile/modules/**', 'apps/mobile/assets/**', 'apps/mobile/app.json', 'apps/mobile/app.config.js', 'apps/mobile/metro.config.js', 'packages/*/src/**', 'pnpm-lock.yaml', '.npmrc') }}
+          key: ${{ steps.apk.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: test-app
