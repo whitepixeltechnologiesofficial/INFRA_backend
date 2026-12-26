@@ -130,7 +130,8 @@ router.post(
         .from(groupMembers)
         .innerJoin(users, eq(users.id, groupMembers.userId))
         .where(inArray(groupMembers.groupId, ids))
-        .orderBy(asc(groupMembers.joinedAt)),
+        // Members added together share one time: owner first, then the order in which they would take over.
+        .orderBy(sql`(${groupMembers.role} = 'owner') desc`, asc(groupMembers.joinedAt), asc(groupMembers.userId)),
       db
         .select({
           id: groupEvents.id, groupId: groupEvents.groupId, kind: groupEvents.kind, createdAt: groupEvents.createdAt,
