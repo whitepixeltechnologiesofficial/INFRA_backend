@@ -297,7 +297,7 @@ async function main(): Promise<void> {
   const f = await call("/media/fetch", { mediaId: up.id }, bob.token);
   const bytes = Buffer.from(await (await fetch(f.json.url)).arrayBuffer());
   check("Bob gets the exact bytes", bytes.equals(file));
-  check("a changed link is refused", (await fetch(f.json.url.replace(/sig=../, "sig=00"))).status === 403);
+  check("a changed link is refused", (await fetch(f.json.url.replace(/sig=(.)/, (_: string, c: string) => `sig=${c === "0" ? "1" : "0"}`))).status === 403);
   await call("/media/done", { mediaId: up.id }, bob.token);
   check("kept until his browser has it too", existsSync(`/tmp/launch-e2e-media/${up.id}`));
   await call("/media/done", { mediaId: up.id }, web.token);
@@ -331,7 +331,7 @@ async function main(): Promise<void> {
   await carol.engine.decryptGroup(gid, alice.deviceId, q[1].ciphertext, (t) => { gtext = t; });
   check("Carol reads the group message", gtext === "hi all");
   check("a member cannot add, remove or change settings", (await call("/groups/add", { groupId: gid, memberIds: [dave.userId] }, bob.token)).status === 403 && (await call("/groups/remove", { groupId: gid, userId: carol.userId }, bob.token)).status === 403 && (await call("/groups/settings", { groupId: gid, whoCanSend: "admins_only" }, bob.token)).status === 403);
-  check("an outsider learns nothing", (await call("/groups/add", { groupId: gid, memberIds: [dave.userId] }, carol.token.slice(0, -1) + "x")).status === 401 && (await call("/groups/leave", { groupId: gid }, (await person("Eve", phoneNo(), false)).token)).status === 404);
+  check("an outsider learns nothing", (await call("/groups/add", { groupId: gid, memberIds: [dave.userId] }, carol.token.replace(/.(?=.{20}$)/, (c) => (c === "A" ? "B" : "A")))).status === 401 && (await call("/groups/leave", { groupId: gid }, (await person("Eve", phoneNo(), false)).token)).status === 404);
   check("Alice makes Bob an admin", (await call("/groups/role", { groupId: gid, userId: bob.userId, role: "admin" }, alice.token)).status === 200);
   check("an admin cannot remove or demote the owner", (await call("/groups/remove", { groupId: gid, userId: alice.userId }, bob.token)).json.error === "OWNER_PROTECTED" && (await call("/groups/role", { groupId: gid, userId: alice.userId, role: "member" }, bob.token)).json.error === "OWNER_PROTECTED");
   await call("/groups/remove", { groupId: gid, userId: carol.userId }, bob.token);

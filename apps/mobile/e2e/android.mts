@@ -8,10 +8,11 @@
  *
  * Needs: a running emulator with the app installed, the backend with its test env in this shell, the web app on port 3000.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
+import { createInterface } from 'node:readline';
 import { chromium } from 'playwright-core';
 import { Device, check, finish, login, section, sleep, sms, until } from '../../../packages/messaging/e2e/harness.js';
 
@@ -50,14 +51,13 @@ const bridge = () => adb('reverse', 'tcp:4000', 'tcp:4001');
 
 type Node = { text: string; label: string; id: string; x: number; y: number; h: number };
 const unxml = (s: string) => s.replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n))).replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-function screen(): Node[] {
-  let xml = '';
-  try {
-    shell('rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml');
-    xml = shell('cat /sdcard/ui.xml');
-  } catch {
-    return []; // moving picture on the screen: ask again
-  }
+const reader = spawn('python3', ['e2e/screen.py'], { stdio: ['pipe', 'pipe', 'inherit'] });
+const lines = createInterface({ input: reader.stdout })[Symbol.asyncIterator]();
+async function screen(): Promise<Node[]> {
+  reader.stdin.write('\n');
+  const line = await Promise.race([lines.next(), sleep(60_000)]);
+  if (!line || line.done) throw new Error('The screen cannot be read any more');
+  const xml = JSON.parse(line.value) as string;
   return [...xml.matchAll(/<node [^>]*>/g)].map(([n]) => {
     const at = (k: string) => unxml(new RegExp(` ${k}="([^"]*)"`).exec(n)?.[1] ?? '');
     const [x1, y1, x2, y2] = [...at('bounds').matchAll(/-?\d+/g)].map(Number) as [number, number, number, number];
@@ -70,7 +70,7 @@ const notResponding: string[] = [];
 async function find(w: What, ms = 20_000): Promise<Node | null> {
   const end = Date.now() + ms;
   for (;;) {
-    const now = screen();
+    const now = await screen();
     // The virtual phone is slow right after its start; its own launcher then complains.
     const stuck = now.find((n) => /isn't responding/.test(n.text));
     if (stuck) {
@@ -86,11 +86,11 @@ async function find(w: What, ms = 20_000): Promise<Node | null> {
     await sleep(400);
   }
 }
-const words = () => screen().map((n) => [...new Set([n.label, n.text])].filter(Boolean).join('=')).filter(Boolean).join(' | ').slice(0, 600);
+const words = async () => (await screen()).map((n) => [...new Set([n.label, n.text])].filter(Boolean).join('=')).filter(Boolean).join(' | ').slice(0, 600);
 const sees = async (w: What, ms = 20_000) => !!(await find(w, ms));
 async function tap(w: What, ms = 20_000): Promise<void> {
   const n = await find(w, ms);
-  if (!n) throw new Error(`Not on the screen: ${w}. There is: ${words()}`);
+  if (!n) throw new Error(`Not on the screen: ${w}. There is: ${await words()}`);
   shell(`input tap ${Math.round(n.x)} ${Math.round(n.y)}`);
   await sleep(500);
 }
@@ -114,7 +114,7 @@ try {
   adb('logcat', '-c');
   shell('settings put secure show_ime_with_hard_keyboard 0');
   start();
-  check('the finished app starts', await sees('Get started', 90_000), [words(), crashes()]);
+  check('the finished app starts', await sees('Get started', 90_000), [await words(), crashes()]);
   await tap('Get started');
   await find('Before we continue');
   for (let i = 0; i < 25; i++) shell('input swipe 500 1500 500 300 60');
@@ -131,21 +131,21 @@ try {
   await tap('Send SMS');
   await sleep(3000);
   check("the phone's own SMS app opens", !inFront().includes(APP), inFront());
-  console.log(`        it shows: ${words().slice(0, 200)}`);
+  console.log(`        it shows: ${(await words()).slice(0, 200)}`);
   for (let i = 0; i < 4 && !inFront().includes(APP); i++) {
     shell('input keyevent 4');
     await sleep(1200);
   }
   if (!inFront().includes(APP)) start();
-  check('the app waits for the SMS', await sees(/^Checking/), words());
+  check('the app waits for the SMS', await sees(/^Checking/), await words());
   await sms(`+91${phone}`, smsText);
-  check('the server accepts the SMS and the phone is in', await sees('Set up your profile', 30_000), words());
+  check('the server accepts the SMS and the phone is in', await sees('Set up your profile', 30_000), await words());
   await tap('Name');
   await type('Asha Kumar');
   await tap('Continue');
   await find('A few permissions');
   await tap('Continue');
-  check('signed up', await sees('Chats', 30_000), words());
+  check('signed up', await sees('Chats', 30_000), await words());
 
   section('encrypted chat with a browser');
   const bala = await new Device(await login(undefined, 'Bala Raj')).up();
@@ -154,9 +154,9 @@ try {
   const asha = /"userId":"([0-9a-f-]{36})"/.exec(JSON.stringify(match))?.[1] ?? '';
   bala.client.openDirect(asha, 'Asha Kumar');
   bala.client.sendText(asha, 'Hello from Bala');
-  check('a message arrives and is readable', await sees(/^Bala Raj/), [words(), match]);
+  check('a message arrives and is readable', await sees(/^Bala Raj/), [await words(), match]);
   await tap(/^Bala Raj/);
-  check('inside the chat too', await sees('Hello from Bala'), words());
+  check('inside the chat too', await sees('Hello from Bala'), await words());
   await tap(/^Message Bala Raj/);
   await type('Hi Bala this is a real Android app');
   await tap('Send');
@@ -164,21 +164,21 @@ try {
   const bytes = await (await fetch(`${WEB}/icon.svg`)).arrayBuffer();
   bala.files.all.set('local:1', new Uint8Array(bytes));
   bala.client.sendMedia(asha, 'file', { uri: 'local:1', mime: 'application/pdf', size: bytes.byteLength, name: 'plan.pdf' });
-  check('a file arrives', await sees(/plan\.pdf/), words());
+  check('a file arrives', await sees(/plan\.pdf/), await words());
   await tap('Record a voice message');
-  check('recording starts', await sees(/^Recording/, 8000), words());
+  check('recording starts', await sees(/^Recording/, 8000), await words());
   await sleep(2500);
   await tap('Send voice message');
-  check('a voice message is recorded, encrypted and sent', await until(() => bala.last(asha)?.kind === 'voice', 25_000), [bala.last(asha), words()]);
+  check('a voice message is recorded, encrypted and sent', await until(() => bala.last(asha)?.kind === 'voice', 25_000), [bala.last(asha), await words()]);
 
   section('killed and started again');
   shell(`am force-stop ${APP}`);
   bala.client.sendText(asha, 'Sent while the app was closed');
   await sleep(1000);
   start();
-  check('still signed in, chats are there', await sees(/^Bala Raj/, 60_000), words());
+  check('still signed in, chats are there', await sees(/^Bala Raj/, 60_000), await words());
   await tap(/^Bala Raj/);
-  check('old and new messages', (await sees('Hello from Bala')) && (await sees('Sent while the app was closed')), words());
+  check('old and new messages', (await sees('Hello from Bala')) && (await sees('Sent while the app was closed')), await words());
 
   section('what is on the disk');
   adb('root');
@@ -205,11 +205,11 @@ try {
   await bala.post('/linking/scan', { token });
   await page.locator('.ch-row', { hasText: 'Asha Kumar' }).first().click({ timeout: 25_000 });
   await page.getByRole('button', { name: 'Voice call', exact: true }).click();
-  check('the phone rings', await sees('Answer', 20_000), words());
+  check('the phone rings', await sees('Answer', 20_000), await words());
   await tap('Answer');
   const talking = () => page.locator('.call[data-phase="active"]').waitFor({ timeout: 25_000 }).then(() => true, () => false);
-  check('phone and browser are connected', await talking(), [words(), await page.locator('.call').textContent().catch(() => null)]);
-  check('the phone shows the running time', await sees(/^\d+:\d\d$/), words());
+  check('phone and browser are connected', await talking(), [await words(), await page.locator('.call').textContent().catch(() => null)]);
+  check('the phone shows the running time', await sees(/^\d+:\d\d$/), await words());
   shell('input keyevent 3'); // home button
   await sleep(4000);
   const service = shell(`dumpsys activity services ${APP}`);
@@ -221,14 +221,14 @@ try {
   check('hanging up on the phone ends it in the browser', await page.locator('.call').waitFor({ state: 'detached', timeout: 15_000 }).then(() => true, () => false));
   await page.getByRole('button', { name: 'Video call', exact: true }).click();
   await tap('Answer');
-  check('a video call connects', await talking(), words());
+  check('a video call connects', await talking(), await words());
   const moving = await page.waitForFunction(() => {
     const v = document.querySelector<HTMLVideoElement>('video.call-remote');
     return !!v && v.videoWidth > 0 && v.getVideoPlaybackQuality().totalVideoFrames > 10;
   }, null, { timeout: 25_000 }).then(() => true, () => false);
   check("the browser sees the phone's camera picture move", moving);
   await page.locator('.call').getByLabel('Hang up').click();
-  check('ended by the browser', await sees(/^Message Bala Raj/), words());
+  check('ended by the browser', await sees(/^Message Bala Raj/), await words());
 
   section('log out');
   shell('input keyevent 4');
@@ -237,7 +237,7 @@ try {
   await tap('Log out');
   await sleep(700);
   await tap('Log out');
-  check('back at the start', await sees('Get started', 30_000), words());
+  check('back at the start', await sees('Get started', 30_000), await words());
   check('the chats are gone from the disk', shell(`find /data/data/${APP} -name 'chats.db'`).trim() === '' || !adbRaw('exec-out', 'cat', db).includes('Bala'));
   check('no crash, never stuck', crashes().length === 0 && notResponding.length === 0, [crashes(), notResponding]);
 } catch (e) {
