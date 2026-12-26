@@ -5,7 +5,7 @@ What is unfinished or not proven yet. The Sprint 4 list (rows T-, W-, M-) was wo
 | ID | Area | What | Weight |
 |---|---|---|---|
 | S-01 | Encryption | Built on audited building blocks (`@noble/*`) after Signal's published design, with many tests, but **no independent expert has reviewed it**. The project rules ask for that review before launch, also for the dashboard's sign-in and the SMS gateway. | High |
-| S-02 | Phone app | The screens are tested in a browser and the app compiles. **Not tested on real phones yet:** the encrypted database, camera and QR scan, sound during calls, calls in the background, notifications. Use the list in LAUNCH.md. | High |
+| S-02 | Phone app | Tested on virtual phones with Android 9, 11, 14 and 15 (sign-up by SMS, chat, file, voice message, voice and video call with a browser, a call in the background, restart, encrypted database, log out). **Not tested on real phones yet:** real microphone, earpiece and loudspeaker, Bluetooth, camera and QR scan, notifications with the app closed, phones that stop apps to save battery (Xiaomi, Oppo, Vivo, Samsung). **The iPhone app is only proven to compile.** Use the list in LAUNCH.md. Once, on virtual Android 9, the camera picture of a video call did not arrive; the next run was fine. Watch this on old phones. | High |
 | S-03 | Calls | Between two mobile networks a call often needs the relay (TURN). It is prepared (`deploy/turn`) but was not tested over the internet. | High |
 | S-04 | Calls | With the app fully closed, a call arrives as a normal notification with a sound, not as a full ringing screen. That needs CallKit (iPhone) and a full-screen notification (Android). Needs real phones to build and test. | Med |
 | S-05 | Calls | One-to-one only. No group calls. | Low |

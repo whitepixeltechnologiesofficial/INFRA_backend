@@ -50,7 +50,7 @@ Production: `pnpm --filter @wpt/backend build`, then `pnpm --filter @wpt/backend
 | `pnpm --filter @wpt/web test:e2e` | The web app and the dashboard in real Chrome, with real calls |
 | `pnpm --filter sealine-mobile test:e2e` | The phone app's screens, in a phone-sized Chrome |
 
-GitHub runs all of them (`.github/workflows/e2e.yml`), builds an Android test app (`android.yml`, download it from the run's page) and checks that the iPhone app compiles (`ios.yml`).
+GitHub runs all of them (`.github/workflows/e2e.yml`), uses the finished Android app on four virtual phones (`android-phone.yml`), builds an Android test app (`android.yml`, download it from the run's page) and checks that the iPhone app compiles (`ios.yml`).
 
 ## Number verification
 

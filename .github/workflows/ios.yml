@@ -8,6 +8,7 @@ on:
       - launch/v1-complete
     paths:
       - 'apps/mobile/app.json'
+      - 'apps/mobile/app.config.js'
       - 'apps/mobile/package.json'
       - 'apps/mobile/modules/**'
       - '.github/workflows/ios.yml'
