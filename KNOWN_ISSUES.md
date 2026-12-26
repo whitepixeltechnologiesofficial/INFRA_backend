@@ -1,21 +1,18 @@
 # Known issues
 
-Everything we know is broken, unfinished or skipped at the end of Sprint 4.
+What is unfinished or not proven yet. The Sprint 4 list (rows T-, W-, M-) was worked through; what remained of it is below.
 
-Each team adds its own rows (Alpha: T-, Beta: W-, Charlie: M-).
-
-| ID | Area | What is wrong / missing | How to reproduce | Severity (High/Med/Low) | Card |
-|---|---|---|---|---|---|
-| W-01 | Web crypto | Messages use the STUB, not real encryption. The server and database can read them. | Send a message; the conversation header says "Test mode: not encrypted yet". | High | S4-B7 / S4-C1 |
-| W-02 | Web crypto | Web sends ONE ciphertext with `recipientUserId`; the backend copies it to every device. Real Signal needs one ciphertext per recipient device (`recipients` form of `/relay/send`). | Read `app/lib/messaging.ts` → `sendOne()`. | High (blocks real encryption) | S4-B6 |
-| W-03 | Web history | Chats live only in this browser. Messages sent from the phone don't appear on Web, the phone's history isn't copied, and logging out wipes the browser's chats. | Send from the phone to a friend, then open the same chat on Web. | Med | S4-B6 |
-| W-04 | Web storage | Chats are kept in `localStorage` (about 5 MB per site). Very long chats can stop being saved; IndexedDB is needed. | Fill a chat with many 65,536-character messages, then reload. | Low | S4-B5 |
-| W-05 | Web groups | Groups are not on Web. Group messages addressed to the browser are not acknowledged and stay queued (up to 30 days). | Send a group message to a user who has Web linked. | Med | S4-B6 |
-| W-06 | Web messages | Only text works. Photos, voice notes and other types show "can't be shown on Web yet". Reply, delete, typing indicator, in-chat search and theme are not on Web. | Send a photo from the phone to a Web user. | Med | S4-B6 |
-| W-07 | Web names | A sender who is not in the synced contacts shows as "Sealine user". | Message a Web user from a number that is not in their phone's contacts. | Low | S4-B6 |
-| W-08 | Contacts | `contact_matches` only grows. A contact deleted on the phone stays in Web's New Chat. | Match a number, delete it on the phone, sync again, open New Chat on Web. | Low | S4-B5 |
-| W-09 | Admin Dashboard | Read-only. No password reset by email. Dashboard login and moderation need the mandatory second sign-off; the review is prepared in `docs/S4-B8_ADMIN_SECURITY_REVIEW.md`. | Read the review checklist; the second reviewer has not signed. | Med | S4-B8 |
-| W-10 | Verification | No fallback for users who cannot send an SMS. A missed-call fallback is possible with the open-source httpSMS app; see the S4-B9 card comment. Not built. | Try to verify on a SIM with no SMS balance. | Med | S4-B9 |
-| W-11 | Contacts (phone) | The phone must hash numbers with the shared `GLOBAL_SALT` (TAD §14.2: a disclosed brute-force limit). The mobile side of `/contacts/match` is Charlie's S4-C4. | — | Low | S4-B5 / S4-C4 |
-| W-12 | Verification | One gateway phone receives every login SMS. If it is off or has no internet, nobody can log in, and no alarm is sent. | Turn the gateway app off and try to log in: the app stays on "Waiting". | High | S4-B1 |
-| W-13 | Verification | The old tables `otp_verifications` and `sms_outbox` and their schema files are unused since OTP was removed. Dropping them needs a migration approved by management. | Search the backend for `otpVerifications`: only the schema files and the local debug page (`routes/debug.ts`) mention it. | Low | S4-B1 |
+| ID | Area | What | Weight |
+|---|---|---|---|
+| S-01 | Encryption | Built on audited building blocks (`@noble/*`) after Signal's published design, with many tests, but **no independent expert has reviewed it**. The project rules ask for that review before launch, also for the dashboard's sign-in and the SMS gateway. | High |
+| S-02 | Phone app | The screens are tested in a browser and the app compiles. **Not tested on real phones yet:** the encrypted database, camera and QR scan, sound during calls, calls in the background, notifications. Use the list in LAUNCH.md. | High |
+| S-03 | Calls | Between two mobile networks a call often needs the relay (TURN). It is prepared (`deploy/turn`) but was not tested over the internet. | High |
+| S-04 | Calls | With the app fully closed, a call arrives as a normal notification with a sound, not as a full ringing screen. That needs CallKit (iPhone) and a full-screen notification (Android). Needs real phones to build and test. | Med |
+| S-05 | Calls | One-to-one only. No group calls. | Low |
+| S-06 | Verification | People who cannot send an SMS (no balance, tablet without SIM) cannot sign up. Research for a missed-call way: `docs/S4-B9_MISSED_CALL_RESEARCH.md`. | Med |
+| S-07 | Verification | One gateway phone receives every sign-up SMS. An e-mail alarm comes when it is silent, but there is no second phone. | Med |
+| S-08 | Verification | **Weak point of reverse SMS:** somebody who can forge an SMS sender, or who talks a person into sending the SMS for them, can sign in as that number and log the real owner out. They get no old messages, and people who compared the security code are told. The SMS itself warns "Send only if YOU are signing in now". The proper cure is a PIN of the user's own (two-step verification); the PRD lists it as "later". We advise building it before a big launch. | High |
+| S-09 | Contacts | Numbers are hashed with a salt that is inside the app. Whoever has the salt and the database can try all numbers (accepted in TAD 14.2). | Low |
+| S-10 | Web | The browser keeps its keys in its own storage, protected by the browser and not by a password. | Low |
+| S-11 | Database | The tables `otp_verifications` and `sms_outbox` are not used any more. They stay until management approves deleting them. | Low |
+| S-12 | Papers | The Terms and Privacy Policy still describe OTP, do not mention calls, and have empty parts (address, governing law). PRD and TAD list calls as "later". | High for launch |

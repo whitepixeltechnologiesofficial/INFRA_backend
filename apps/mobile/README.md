@@ -1,64 +1,32 @@
-# Sealine Mobile
+# Phone app (`apps/mobile`)
 
-Expo (React Native) app for Sealine. Uses file-based routing with `expo-router`.
+Expo SDK 54, React Native, `expo-router`. Everything about chats, groups, encryption and calls lives in `packages/messaging` and `packages/crypto`; here are the screens and what the phone itself gives: storage, camera, sound, notifications.
 
-The project follows Expo's **Continuous Native Generation (CNG)** workflow, so it works with **both Expo Go and Android Studio**.
+**Expo Go does not work.** Calls (WebRTC) and the encrypted database (SQLCipher) need native code.
 
-## Prerequisites
+## Run it
 
-- Node.js >= 20
-- pnpm (see root `package.json` `packageManager`)
-- For Android Studio: Android Studio with an Android SDK + emulator/device
-
-## Two ways to run
-
-### 1. Expo Go (no native build required)
-
-```bash
-pnpm install
-pnpm start
+```
+cp .env.example .env        (fill it in)
+npx expo run:android        (or: npx expo run:ios, on a Mac)
 ```
 
-Scan the QR code with the Expo Go app:
-- Android: scan from the Expo Go app, or press `a` (Connecting to Expo Go requires your phone and machine on the same network)
-- Only JS-only + Expo Go-bundled native modules work here (all of this project's deps qualify)
+`android/` and `ios/` are generated from `app.json` and not in Git. On a real phone, `EXPO_PUBLIC_BACKEND_URL` must be an address the phone can reach, not localhost.
 
-### 2. Android Studio (native build)
+Without Android Studio: GitHub builds an APK for every change on the launch branch, and by hand under Actions > "Android app".
 
-The native `android/` folder is generated and gitignored. Generate it, then open it in Android Studio:
+## Where things are
 
-```bash
-pnpm install
-pnpm --filter sealine-mobile prebuild:android    # or: npx expo prebuild -p android
-pnpm --filter sealine-mobile android             # or: npx expo run:android
-```
+| Path | What |
+|---|---|
+| `app/` | One file per screen |
+| `components/` | Messages, call screen, voice recorder, number check, shared controls |
+| `lib/app.tsx` | Starts the messaging client after login and stops it at logout |
+| `lib/storage.ts`, `lib/secure.ts` | Encrypted database; its key is in the phone's Keystore/Keychain |
+| `lib/rtc.tsx`, `modules/call-service` | Calls; the Android service that keeps a call going in the background |
+| `lib/push.ts` | Notifications: who, never what |
+| `*.web.ts` | Stand-ins so the screens can be tested in a browser. Not a product. |
 
-Then open `apps/mobile/android` in Android Studio (File > Open) to edit native code,
-or hit **Run** in Android Studio to build and install a development build onto an emulator/device.
+## Tests
 
-> Whenever `app.json` changes (plugins, icons, package id, etc.), re-run `expo prebuild -p android`
-> to keep the native project in sync. EAS Build / `expo run:android` do this automatically.
-
-## Env
-
-Copy `.env.example` to `.env` (already gitignored). `EXPO_PUBLIC_*` variables are inlined at build time.
-
-## Scripts
-
-| Script | Description |
-| --- | --- |
-| `pnpm start` | Start Metro (Expo Go / dev build / web) |
-| `pnpm android` | Prebuild + compile + install a dev build on Android |
-| `pnpm prebuild:android` | Generate/refresh the `android/` native project |
-| `pnpm ios` | Compile + install a dev build on iOS simulator |
-| `pnpm web` | Run in a browser |
-| `pnpm lint` | ESLint |
-
-## Project structure
-
-- `app/` — expo-router routes
-- `components/` — reusable UI
-- `api/` — backend/mock/realtime clients
-- `providers/` — session & theme context
-- `hooks/` — shared hooks
-- `constants/` — typography, countries, etc.
+`pnpm run test`, and `pnpm run test:e2e` (screens in a phone-sized Chrome; see `.github/workflows/e2e.yml` for how it is started). What needs a real phone: `LAUNCH.md`, part 5.

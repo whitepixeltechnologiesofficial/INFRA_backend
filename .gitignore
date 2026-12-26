@@ -23,3 +23,6 @@ JARVIS.md
 /S4-*.pdf
 /Sprint 4 - Helping Doc.mddeploy/backend.env
 deploy/turn/turnserver.conf
+
+# Made in Firebase by each company
+apps/mobile/google-services.json

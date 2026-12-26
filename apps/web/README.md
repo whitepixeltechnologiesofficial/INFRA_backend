@@ -2,15 +2,12 @@
 
 ## What this part does
 
-Sealine on a computer browser, linked to the user's phone (TAD §12).
+Sealine on a computer browser, linked to the user's phone (TAD section 12).
 
-- **Link a browser:** the browser shows a QR code; the phone scans it in *Settings → Scan QR Code*. Without a link, the browser shows only the QR screen (TAD §12.2).
-- **One browser at a time:** linking a new browser logs the old one out. The phone is never logged out by Web (S4-B4).
-- **Chat list and New Chat:** New Chat lists the contacts the phone already synced (server-side match). Web never asks for a Contacts permission and has no invite option (design lock).
-- **1:1 text messages:** send and receive, with the 4 message states: red clock (failed), green clock (sent), grey circle (delivered), blue circle (read) (PRD §5.5).
-- **Admin Dashboard:** hidden route `/console`. Staff sign in and see a read-only reports list (S4-B8).
-
-Encryption is the **STUB** (not real encryption) until the security review. The conversation header says "Test mode: not encrypted yet" while it is.
+- **Link a browser:** the browser shows a QR code; the phone scans it under *Settings > Linked devices*. One browser at a time.
+- **Everything the phone has:** chats with the phone's history, replies, deleting, photos, videos, files, voice messages, groups, search, voice and video calls, block, report, settings, security code.
+- **Encrypted like the phone:** the browser has its own keys (`packages/crypto`). Chats are in the browser's IndexedDB and are deleted at logout.
+- **Admin dashboard:** hidden route `/console`: reports with evidence, warn, restrict, ban, lift, record, admins, password reset.
 
 ## How to run it (exact commands)
 
@@ -42,75 +39,22 @@ Admin Dashboard: http://localhost:3000/console. Create an admin first (see the S
 
 `NEXT_PUBLIC_*` values are built into the page and visible to everyone. Never put a secret in one.
 
-## Main files (path → one line each)
+## Main files
 
 | Path | What it is |
 |---|---|
-| `app/page.tsx` | Home page; renders `WebRoot` |
-| `app/wpt/web-root.tsx` | The only branch: session → `ChatApp`, no session → `LinkGate` (QR) |
-| `app/wpt/link-gate.tsx`, `linking-screen.tsx` | QR screen; refreshes the code every 55 s (S4-B3) |
-| `app/wpt/chat-app.tsx` | Rail, chat list, search, logout (S4-B5) |
-| `app/wpt/new-chat-panel.tsx` | New Chat: synced contacts, search, no invite (S4-B5) |
-| `app/wpt/thread.tsx` | Open conversation, composer, status icons, retry (S4-B6) |
-| `app/wpt/ui.tsx` | Avatar, status icon (same colours as mobile), time formats |
-| `app/lib/api-client.ts` | Every backend call; refreshes the 1-hour token; ends the session (S4-B4) |
-| `app/lib/socket.ts` | The live connection; `force_logout` and "Session revoked" end the session (S4-B4) |
-| `app/lib/web-session.ts` | Session in `localStorage` (`sealine.webSession.v1`) |
-| `app/lib/chat-store.ts` | Chats and messages, kept ONLY in this browser (`sealine.chats.v1.<userId>`) |
-| `app/lib/messaging.ts` | Outbox, receive, ack, read receipts, status sync (S4-B6) |
-| `app/lib/message-crypto.ts` | The ONLY file allowed to import `@wpt/crypto` (S4-B7) |
-| `app/console/*` | Admin Dashboard: sign in + reports list (S4-B8) |
-| `.eslintrc.cjs` | Lint rule that blocks crypto imports outside `message-crypto.ts` |
-| `scripts/*.ts` | End-to-end test scripts (see Tests) |
+| `app/wpt/web-root.tsx` | Which screen: QR code, "open in another tab", or the chats |
+| `app/wpt/link-gate.tsx` | QR screen; makes this browser's keys |
+| `app/wpt/chat-app.tsx`, `thread.tsx`, `message.tsx`, `panels.tsx`, `call-overlay.tsx` | Chats, one chat, one message, side panels, calls |
+| `app/lib/client.tsx` | Starts `packages/messaging` with this browser's storage, files and sound |
+| `app/lib/api-client.ts`, `web-session.ts`, `socket.ts` | Backend calls, login of this browser, live connection |
+| `app/lib/files.ts`, `media.ts`, `notify.ts` | Encrypted files, pictures and recordings, notifications |
+| `app/console/*` | Admin dashboard |
+| `public/sw.js` | Notifications while the tab is closed |
+| `next.config.mjs` | Security headers: what the page may load and where it may send data |
 
-## How it talks to the rest (APIs / sockets / packages it uses)
+## Tests
 
-REST (`NEXT_PUBLIC_BACKEND_URL` + `/api/v1`), always through `app/lib/api-client.ts`:
+`pnpm run lint`, `pnpm run typecheck`, `pnpm run test` in the repo root; `pnpm --filter @wpt/web test:e2e` opens real Chrome and needs the backend on a LOCAL database, see `.github/workflows/e2e.yml` for the exact start. Never point tests at a live database: they create accounts.
 
-| Call | Used for |
-|---|---|
-| `POST /linking/logoff` | Log out of this browser |
-| `POST /onboarding/refresh` | New access token (every hour); one refresh at a time across tabs |
-| `POST /profile/get` | Own name (account initials) |
-| `POST /contacts/synced` | New Chat list (people the phone matched with `POST /contacts/match`) |
-| `POST /relay/send` | Send `{ clientMessageId, recipientUserId, ciphertext, messageType: "text" }` |
-| `POST /relay/ack` | "I have it" → sender's grey circle |
-| `POST /relay/status/read` | "I read it" → sender's blue circle |
-| `POST /relay/status/sync` | Re-check my messages' status on every connect |
-| `POST /relay/status/failed` | Tell the server a message gave up after 5 tries |
-| `POST /admin/login`, `GET /admin/me`, `GET /admin/reports` | Admin Dashboard (separate admin token in `sessionStorage`) |
-
-Socket.IO, path `/realtime`:
-- namespace `/linking`: `register` → `accountLinked` / `linkExpired` (QR screen only)
-- main namespace (auth: token, userId, deviceId): `force_logout`, `message` (has `senderUserId`), `message_status`
-
-Message format, shared with the phone app: the ciphertext is `encryptForDevice(plaintext)` from `@wpt/crypto/message-crypto`; the plaintext is the message text itself; `clientMessageId` is a v4 UUID.
-
-Packages: `@wpt/shared` (`MAX_TEXT_LENGTH` = 65,536), `@wpt/crypto` (only via `message-crypto.ts`).
-
-## Tests (exact commands + what passing looks like)
-
-Repo checks (CI runs these on every PR): `pnpm run lint`, `pnpm run typecheck`, `pnpm run test`. Passing: no errors.
-
-No backend needed:
-- `pnpm --filter @wpt/web exec tsx scripts/crypto-check.ts` → `7 passed, 0 failed`
-
-Needs the backend running on your LOCAL database, and the variables from the table above:
-
-| Command | Passing looks like |
-|---|---|
-| `pnpm --filter @wpt/web exec tsx scripts/linking-e2e.ts` | `17 passed, 0 failed` |
-| `pnpm --filter @wpt/web exec tsx scripts/session-e2e.ts` | `11 passed, 0 failed` |
-| `pnpm --filter @wpt/web exec tsx scripts/contacts-e2e.ts` | `12 passed, 0 failed` |
-| `pnpm --filter @wpt/web exec tsx scripts/messaging-e2e.ts` | `14 passed, 0 failed` |
-| `pnpm --filter @wpt/web exec tsx scripts/admin-e2e.ts` | `11 passed, 0 failed` |
-
-Never point the test scripts at Supabase. They create test accounts.
-
-## Not finished / known limits
-
-See `KNOWN_ISSUES.md` (rows W-01 to W-13). The big ones:
-- Encryption is the STUB. Real Signal needs one ciphertext per recipient device.
-- Web shows only what this browser sent or received. It does not copy the phone's history, and messages the user sends from the phone do not appear on Web.
-- Groups, media, voice notes, reply, delete, typing indicator, block/report and settings are not on Web yet.
-- Admin Dashboard is read-only; Warn/Restrict/Ban/Dismiss are not on the screen. Dashboard login and moderation need the mandatory second sign-off; see `docs/S4-B8_ADMIN_SECURITY_REVIEW.md`.
+What is not finished: `KNOWN_ISSUES.md`.

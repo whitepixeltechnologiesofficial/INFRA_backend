@@ -5,11 +5,14 @@
 The HTTP and live-connection (Socket.IO) server for the phone app and the web app.
 
 - **Login by reverse SMS (S4-B1). There is no OTP.** The user's phone sends an SMS to our gateway phone. The server checks the code AND that the SMS came from the number the user typed.
-- **Web linking** by QR code, one browser per account (S4-B3, S4-B4).
+- **Web linking** by QR code, one browser per account.
 - **Contact matching** with hashed numbers (S4-B5).
-- **Message relay**: stores and forwards ciphertext, 4 message states, offline queue, groups up to 70 members.
-- **Block, report, moderation** and the read-only **Admin Dashboard** API (S4-B8).
-- **Push token registration** (S4-C8). Sending pushes is not built.
+- **Message relay**: stores and forwards ciphertext, 4 message states, offline queue, groups up to 70 members. One sealed copy per device; the server refuses a list that misses a device.
+- **Encrypted files**: on this server's disk or in Supabase Storage.
+- **Calls**: gives out short-lived access to the call relay. The call itself never passes through here in the clear.
+- **Block, report, moderation** and the **Admin Dashboard** API: owner, admins, record of every action.
+- **Notifications** by Google, Apple and Web Push: who, never what.
+- **Cleanup and alarm jobs**: old queued messages, files and codes; an e-mail when the gateway phone is silent.
 
 ### Reverse-SMS verification, step by step
 
@@ -59,7 +62,9 @@ There is no migration-tracking table. For any other database, run the files in `
 | `PORT` | Server port | `4000` |
 | `DATABASE_CA_CERT` | Optional certificate file for a remote database | Supabase |
 
-Test-only switches (`ALLOW_DESTRUCTIVE_DB`, `REBUILD_ADMIN_URL`, `BASE_URL`, `DEBUG_ADMIN_TOKEN_SECRET`) are explained in `.env.example`. Leave them empty on the live server.
+There are more: files, call relay, notifications, alarm e-mails, `TRUST_PROXY`. **Every variable is explained in `.env.example`.**
+
+Test-only switches (`ALLOW_DESTRUCTIVE_DB`, `REBUILD_ADMIN_URL`, `BASE_URL`) are explained in `.env.example`. Leave them empty on the live server.
 
 ## Main files (path — one line each)
 
@@ -74,7 +79,9 @@ Test-only switches (`ALLOW_DESTRUCTIVE_DB`, `REBUILD_ADMIN_URL`, `BASE_URL`, `DE
 | `src/routes/contacts.ts` | Contact matching |
 | `src/routes/relay.ts`, `relay-group.ts`, `message-status.ts` | Messages, groups, 4 states |
 | `src/routes/blocks.ts`, `reports.ts`, `moderation.ts`, `admin.ts` | Safety and Admin Dashboard |
-| `src/routes/push.ts` | Push token register / unregister |
+| `src/routes/push.ts`, `src/services/push*` | Notifications |
+| `src/routes/calls.ts` | Access to the call relay |
+| `src/routes/account.ts`, `media.ts` | Settings, delete account, encrypted files |
 | `src/ws/` | Live connections and the offline queue |
 | `src/db/create-dashboard-admin.ts` | Creates an admin login |
 
@@ -90,11 +97,6 @@ Test-only switches (`ALLOW_DESTRUCTIVE_DB`, `REBUILD_ADMIN_URL`, `BASE_URL`, `DE
 
 Reverse SMS end to end, backend running on a LOCAL database: `pnpm --filter @wpt/backend exec tsx src/verification/reverse-sms-e2e-test.ts` → `ALL 17 CHECKS PASSED`.
 
-All other tests: see `TESTING.md` in the repo root.
+Everything together: `pnpm --filter @wpt/backend test:e2e` (starts the server itself on a LOCAL database).
 
-## Not finished / known limits
-
-See `KNOWN_ISSUES.md`. The big ones for login:
-- One gateway phone: if it is off, nobody can log in, and no alarm is sent (W-12).
-- Users who cannot send an SMS have no other way in (W-10).
-- The old tables `otp_verifications` and `sms_outbox` are still in the database but nothing uses them (W-13).
+What is not finished: `KNOWN_ISSUES.md`. Going live: `LAUNCH.md`.

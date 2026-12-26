@@ -1,5 +1,8 @@
 # S4-B8 — Admin Dashboard security review
 
+> **The dashboard changed after this review (26 Dec 2026), so the second reviewer must look at these too:**
+> the dashboard now shows the evidence a reporter chose to send (at most 20 messages or 7 days); warn, restrict, ban, lift and dismiss work from the screen; there is an owner role that adds and removes admins; password reset by e-mail; a record of every action. Findings 5 and 7 below describe the old, read-only state.
+
 **Card:** S4-B8 (Admin Dashboard)
 **Prepared:** 20 Dec 2026
 **Prepared by:** Jenslin (Team Beta)

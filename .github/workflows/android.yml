@@ -40,6 +40,11 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: pnpm install --frozen-lockfile
+      - name: Google file for notifications, if there is one
+        working-directory: apps/mobile
+        env:
+          GOOGLE_SERVICES_JSON: ${{ vars.GOOGLE_SERVICES_JSON }}
+        run: if [ -n "$GOOGLE_SERVICES_JSON" ]; then printf '%s' "$GOOGLE_SERVICES_JSON" > google-services.json; fi
       - name: Native project
         working-directory: apps/mobile
         run: npx expo prebuild --platform android --no-install

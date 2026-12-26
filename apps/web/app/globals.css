@@ -3127,6 +3127,7 @@ img.avatar { background: var(--surface-2); }
 .gi-pic { position: relative; display: inline-block; margin-bottom: var(--sp-3); }
 .gi-cam { position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); border: 2px solid var(--surface); }
 .code-grid { display: grid; grid-template-columns: repeat(4, auto); justify-content: center; gap: var(--sp-3) var(--sp-4); margin: var(--sp-5) 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
+.gi-card .code-grid ~ .btn { margin-top: var(--sp-5); }
 .gi-about { margin: var(--sp-3) auto 0; max-width: 300px; font-size: var(--fs-13); line-height: 1.55; color: var(--text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
 .gi-btns { display: flex; justify-content: center; gap: var(--sp-2); margin-top: var(--sp-4); }
 
