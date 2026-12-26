@@ -1,15 +1,10 @@
 // app/legal-acceptance.tsx
-import { onboardingApi } from '@/api/onboardingApi';
-import { resolveLegalAcceptResult } from '@/lib/legal-navigation';
 import { recordLegalAcceptance } from '@/lib/legal-acceptance';
 import { Fonts } from '@/constants/typography';
 import { Ionicons } from '@expo/vector-icons';
-import { router, useLocalSearchParams } from 'expo-router';
-import * as SecureStore from 'expo-secure-store';
-import React, { useCallback, useEffect, useState } from 'react';
+import { router } from 'expo-router';
+import React, { useCallback, useState } from 'react';
 import {
-  Alert,
-  BackHandler,
   NativeScrollEvent,
   NativeSyntheticEvent,
   Platform,
@@ -223,52 +218,15 @@ export default function LegalAcceptanceScreen() {
   const [contentH, setContentH] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
 
-  const params = useLocalSearchParams<{ phoneNumber?: string; displayPhone?: string }>();
-  const pendingPhoneNumber = typeof params.phoneNumber === 'string' ? params.phoneNumber : '';
-  const pendingDisplayPhone = typeof params.displayPhone === 'string' ? params.displayPhone : '';
-  const hasPendingFlow = pendingPhoneNumber.length > 0;
-
-  const goBack = useCallback(() => {
-    router.back();
-  }, []);
-
-  useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      goBack();
-      return true;
-    });
-    return () => sub.remove();
-  }, [goBack]);
+  const goBack = useCallback(() => (router.canGoBack() ? router.back() : router.replace('/')), []);
 
   const handleAgree = async () => {
     if (!hasReadTerms || isSaving) return;
     setIsSaving(true);
-    try {
-      // Remember on this phone that v1.1 was accepted (phone-entry checks it).
-      await recordLegalAcceptance();
-            if (hasPendingFlow) {
-        // S4-C2: the verify screen starts verification itself.
-        await onboardingApi.acceptLegal(pendingPhoneNumber);
-      }
-
-      const userId = hasPendingFlow
-        ? null
-        : await SecureStore.getItemAsync('userId');
-      router.replace(
-        resolveLegalAcceptResult({
-          phoneNumber: hasPendingFlow ? pendingPhoneNumber : '',
-          displayPhone: hasPendingFlow ? pendingDisplayPhone : '',
-          hasSession: Boolean(userId),
-        }),
-      );
-    } catch {
-      Alert.alert(
-        'Error',
-        'Could not continue. Please try again.',
-      );
-    } finally {
-      setIsSaving(false);
-    }
+    // Remembered on this phone; the server records it with the phone number on the next screen.
+    await recordLegalAcceptance().catch(() => undefined);
+    setIsSaving(false);
+    router.replace('/phone-entry');
   };
 
   const handleScroll = useCallback(

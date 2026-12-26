@@ -20,6 +20,8 @@ export type ThemeColors = {
   outgoingBubble: string;
   tabBar: string;
   tabBarBorder: string;
+  /** Behind the messages. */
+  chatBg: string;
   statusBar: 'light' | 'dark' | 'auto' | 'inverted';
   navBackground: string;
   searchBg: string;
@@ -37,7 +39,7 @@ export const darkColors: ThemeColors = {
   bg3: '#1C1C1E',
   text: '#F3F3F4',
   textDim: '#9AA0AC',
-  textMuted: '#6B7280',
+  textMuted: '#8A919D',
   accent: '#3FC6B8',
   accentDim: 'rgba(63,198,184,0.12)',
   border: '#2E323C',
@@ -46,8 +48,9 @@ export const darkColors: ThemeColors = {
   inputBg: '#1C1C1E',
   error: '#E5484D',
   success: '#3FC6B8',
-  incomingBubble: '#2C2C2E',
-  outgoingBubble: '#3FC6B8',
+  incomingBubble: '#22262E',
+  outgoingBubble: '#0B7F75',
+  chatBg: '#0E1217',
   tabBar: '#1C1F26',
   tabBarBorder: '#2E323C',
   statusBar: 'light',
@@ -67,7 +70,7 @@ export const lightColors: ThemeColors = {
   bg3: '#ECEEF1',
   text: '#11181C',
   textDim: '#5F6B7A',
-  textMuted: '#9AA0AC',
+  textMuted: '#707988',
   accent: '#0E8A7E',
   accentDim: 'rgba(14,138,126,0.10)',
   border: '#E2E4E8',
@@ -76,8 +79,9 @@ export const lightColors: ThemeColors = {
   inputBg: '#F5F6F8',
   error: '#D93025',
   success: '#0E8A7E',
-  incomingBubble: '#F0F1F3',
-  outgoingBubble: '#D6F5ED',
+  incomingBubble: '#FFFFFF',
+  outgoingBubble: '#0C8378',
+  chatBg: '#EDEEF1',
   tabBar: '#FFFFFF',
   tabBarBorder: '#E2E4E8',
   statusBar: 'dark',

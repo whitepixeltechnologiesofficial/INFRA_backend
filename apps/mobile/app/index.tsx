@@ -1,203 +1,43 @@
-// app/index.tsx
-// Root route — onboarding splash screen. Tap to proceed to legal acceptance.
+// The first screen: straight to the chats when logged in, otherwise the welcome.
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Redirect, router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { APP_NAME } from '@wpt/shared';
+import { useMaybeApp } from '@/lib/app';
+import { hasAcceptedLegal } from '@/lib/legal-acceptance';
 
-import React, { useCallback, useEffect, useRef } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  Pressable,
-  Animated,
-  Easing,
-  Platform,
-  BackHandler,
-} from 'react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
-import { resolveSplashDestination } from '@/lib/legal-navigation';
-import { useSessionContext } from '@/providers/SessionProvider';
-
-const RING_ENABLED = false;
-
-const COLORS = {
-  bg: '#0B0F14',
-  bg2: '#15171C',
-  ink: '#3FC6B8',
-  inkDim: '#9AA0AC',
-  inkFaint: '#3FC6B8',
-  accent: '#3FC6B8',
-  ring: 'rgba(63, 198, 184, 0.445)',
-  ringSoft: 'rgba(63,198,184,0.12)',
-};
-
-export default function Index() {
-  const router = useRouter();
-  const { isLoading, isAuthenticated } = useSessionContext();
-
-  // Block hardware back on the splash screen (no going "back" to nothing)
-  useFocusEffect(
-    useCallback(() => {
-      const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
-      return () => sub.remove();
-    }, [])
-  );
-
-  const breathe = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    if (!RING_ENABLED) return;
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(breathe, {
-          toValue: 1,
-          duration: 2250,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(breathe, {
-          toValue: 0,
-          duration: 2250,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [breathe]);
-
-  const handlePress = useCallback(() => {
-    if (isLoading) return;
-    setTimeout(() => {
-      router.push(resolveSplashDestination({ hasSession: isAuthenticated }));
-    }, 250);
-  }, [isAuthenticated, isLoading, router]);
-
-  const haloScale = breathe.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1.06] });
-  const haloOpacity = breathe.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] });
-  const ringScale = breathe.interpolate({ inputRange: [0, 1], outputRange: [1, 1.08] });
-  const ringOpacity = breathe.interpolate({ inputRange: [0, 1], outputRange: [0.35, 0.75] });
-
+export default function Welcome() {
+  if (useMaybeApp()) return <Redirect href="/chats" />;
   return (
-    <Pressable style={styles.screenWrap} onPress={handlePress}>
-      <View
-        style={[StyleSheet.absoluteFill, { backgroundColor: COLORS.bg2 }]}
-      />
-
-      {/* top bar */}
-      <View style={styles.top}>
-        <Text style={styles.topLabel}>ONB</Text>
+    <SafeAreaView style={s.root}>
+      <View style={s.mid}>
+        <View style={s.seal}><View style={s.dot} /></View>
+        <Text accessibilityRole="header" style={s.name}>{APP_NAME}</Text>
+        <Text style={s.line}>Private messages and calls. Only you and the people you talk to can read or hear them.</Text>
       </View>
-
-      {/* center wordmark */}
-      <View style={styles.center} pointerEvents="none">
-        {RING_ENABLED && (
-          <Animated.View
-            style={[
-              styles.halo,
-              { transform: [{ scale: haloScale }], opacity: haloOpacity },
-            ]}
-          />
-        )}
-        {RING_ENABLED && (
-          <Animated.View
-            style={[
-              styles.ring,
-              { transform: [{ scale: ringScale }], opacity: ringOpacity },
-            ]}
-          />
-        )}
-        <View style={styles.wordmarkWrap}>
-          <Text style={styles.wordmark}>ONB</Text>
-          <Text style={styles.tagline}>End To End Encrypted</Text>
+      <View style={s.bottom}>
+        <Pressable accessibilityRole="button" onPress={() => void hasAcceptedLegal().then((ok) => router.push(ok ? '/phone-entry' : '/legal-acceptance'))} style={({ pressed }) => [s.btn, pressed && { opacity: 0.8 }]}>
+          <Text style={s.btnText}>Get started</Text>
+        </Pressable>
+        <View style={s.lock}>
+          <Ionicons name="lock-closed-outline" size={14} color="#9AA0AC" />
+          <Text style={s.small}>End-to-end encrypted</Text>
         </View>
       </View>
-
-      {/* bottom CTA */}
-      <View style={styles.bottom} pointerEvents="none">
-        <Text style={styles.ctaLabel}>Tap to proceed</Text>
-        <View style={styles.ctaLine} />
-      </View>
-    </Pressable>
+    </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  screenWrap: {
-    flex: 1,
-    backgroundColor: COLORS.bg,
-    justifyContent: 'space-between',
-    overflow: 'hidden',
-  },
-  top: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingTop: Platform.OS === 'ios' ? 56 : 32,
-    paddingHorizontal: 28,
-  },
-  topLabel: {
-    fontSize: 11,
-    letterSpacing: 2,
-    textTransform: 'uppercase',
-    color: COLORS.inkFaint,
-    fontFamily: 'Lato-Bold',
-  },
-  center: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  halo: {
-    position: 'absolute',
-    width: 280,
-    height: 280,
-    borderRadius: 140,
-    backgroundColor: COLORS.ringSoft,
-  },
-  ring: {
-    position: 'absolute',
-    width: 180,
-    height: 180,
-    borderRadius: 90,
-    borderWidth: 1,
-    borderColor: COLORS.ring,
-  },
-  wordmarkWrap: {
-    alignItems: 'center',
-  },
-  wordmark: {
-    fontFamily: 'Lato-Bold',
-    fontSize: 64,
-    letterSpacing: 9,
-    color: COLORS.ink,
-  },
-  tagline: {
-    marginTop: 6,
-    fontFamily: 'Lato-Italic',
-    fontStyle: 'italic',
-    opacity: 0.6,
-    fontSize: 9,
-    letterSpacing: 3,
-    textTransform: 'uppercase',
-    color: COLORS.inkDim,
-  },
-  bottom: {
-    alignItems: 'center',
-    gap: 14,
-    paddingBottom: 56,
-  },
-  ctaLabel: {
-    fontSize: 12,
-    letterSpacing: 5,
-    textTransform: 'uppercase',
-    color: COLORS.inkDim,
-    fontWeight: '500',
-    fontFamily: 'Lato-Bold',
-  },
-  ctaLine: {
-    width: 34,
-    height: 1,
-    backgroundColor: COLORS.inkFaint,
-    marginTop: 2,
-  },
+const s = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#15171C', paddingHorizontal: 28 },
+  mid: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  seal: { width: 92, height: 92, borderRadius: 46, borderWidth: 2, borderColor: '#3FC6B8', alignItems: 'center', justifyContent: 'center', marginBottom: 26 },
+  dot: { width: 15, height: 15, borderRadius: 8, backgroundColor: '#3FC6B8' },
+  name: { color: '#F3F3F4', fontFamily: 'Lato-Black', fontSize: 38 },
+  line: { color: '#9AA0AC', fontFamily: 'Lato-Regular', fontSize: 16, lineHeight: 24, textAlign: 'center', marginTop: 12, maxWidth: 310 },
+  bottom: { paddingBottom: 24, gap: 18 },
+  btn: { minHeight: 54, borderRadius: 16, backgroundColor: '#0C8378', alignItems: 'center', justifyContent: 'center' },
+  btnText: { color: '#fff', fontFamily: 'Lato-Bold', fontSize: 17 },
+  lock: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
+  small: { color: '#9AA0AC', fontFamily: 'Lato-Regular', fontSize: 13 },
 });

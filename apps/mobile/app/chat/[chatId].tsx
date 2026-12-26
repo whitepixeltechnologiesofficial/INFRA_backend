@@ -1,408 +1,357 @@
-// app/chat/[chatId].tsx
-//
-// S4-C5 — 1:1 conversation (Phase 4 prototype, screen "chat"):
-//   header: back · avatar · name · encryption line
-//   messages, newest at the bottom, with day separators
-//   composer: text box + send button
-//
-// Sending: the message shows at once with a green clock (TAD §9.2) and is
-// sent through the relay; it waits (still green) while the phone is offline.
-// Receiving: messages arrive on the live connection, also the ones queued
-// while the phone was offline.
-// S4-C6: grey circle (delivered) and blue circle (read) come from the
-// server; a red clock is a button that sends the message again; an orange
-// "Reconnecting…" strip shows while the live connection is down (TAD §9.5).
-// S4-C7: "⋮" menu -> Block / Unblock, Report. Long-press their message ->
-// Report (or Report and block). Blocking is two-way (TAD §15.1); a blocked
-// chat shows "You blocked …" instead of the composer.
-
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Alert,
-  FlatList,
-  KeyboardAvoidingView,
-  Platform,
-  StatusBar,
-  StatusBarStyle,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+// The conversation, 1:1 or group (prototype screens "chat" and "groupchat").
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FlatList, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useIsFocused } from '@react-navigation/native';
 import { router, useLocalSearchParams } from 'expo-router';
+import * as Clipboard from 'expo-clipboard';
+import { Image } from 'expo-image';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import { Ionicons } from '@expo/vector-icons';
-import { useThemeContext } from '@/providers/ThemeProvider';
-import { ChatAvatar } from '@/components/chat-avatar';
-import { MessageStatusIcon } from '@/components/message-status-icon';
-import { getMessageCrypto } from '@/lib/message-crypto';
-import {
-  MAX_TEXT_LENGTH,
-  closeChat,
-  openChat,
-  retryMessage,
-  sendText,
-  useConnected,
-  useConversation,
-} from '@/lib/messaging';
-import type { ChatMessage } from '@/lib/conversation-store';
-import { contactFor } from '@/lib/contacts-sync';
-import { block, isBlocked, report, unblock } from '@/lib/moderation';
-import { buildEvidence } from '@/lib/report-evidence';
-import type { ThemeColors } from '@/lib/theme';
+import { MAX_TEXT_LENGTH } from '@wpt/shared';
+import type { ChatWithMessages, Message } from '@wpt/messaging';
+import { shortPreview, useApp, useChat, useLive } from '@/lib/app';
+import { useBlocked } from '@/lib/blocked';
+import { shareFile } from '@/lib/files';
+import { pickFiles, pickMedia, takeMedia, tooBig, type Picked } from '@/lib/pick';
+import { MessageRow, useFileUrl, type MessageActions } from '@/components/message';
+import { Btn, ChatAvatar, F, IconBtn, Row, StatusIcon, T, clock, dayLabel, fileSize, goBack, lastSeen, listTime, useColors, useTools } from '@/components/ui';
+import { VoiceRecorder, askMicrophone } from '@/components/voice-recorder';
 
-const FONTS = {
-  heading: 'Lato-Black',
-  body: 'Lato-Regular',
-  bodyMedium: 'Lato-Bold',
-};
+/** What was being typed, per chat, until the app closes. */
+const drafts = new Map<string, string>();
 
-const COUNTER_FROM = MAX_TEXT_LENGTH - 2000;
-
-function clock(at: number): string {
-  const d = new Date(at);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+function Subtitle({ chat }: { chat: ChatWithMessages }) {
+  const c = useColors();
+  const live = useLive();
+  const typing = live.typingIn(chat.id);
+  const p = live.presenceOf(chat.id);
+  const text = typing.length
+    ? chat.kind === 'group' ? `${typing.map(live.nameOf).slice(0, 2).join(', ')} typing…` : 'typing…'
+    : !live.connected ? 'Connecting…'
+    : chat.kind === 'group' ? (chat.group?.left ? 'You are no longer in this group' : `${chat.group?.members.length ?? 0} members`)
+    : chat.gone ? 'Account deleted' : p?.online ? 'Online' : p?.lastSeenAt ? lastSeen(p.lastSeenAt) : 'End-to-end encrypted';
+  return <Text numberOfLines={1} style={{ color: typing.length || p?.online ? c.accent : c.textMuted, fontFamily: F.body, fontSize: 13 }}>{text}</Text>;
 }
 
-function dayLabel(at: number): string {
-  const d = new Date(at);
-  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const days = Math.round((start(new Date()) - start(d)) / 86_400_000);
-  if (days <= 0) return 'Today';
-  if (days === 1) return 'Yesterday';
-  return d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+function Movie({ url }: { url: string }) {
+  const player = useVideoPlayer(url, (p) => p.play());
+  return <VideoView player={player} style={{ flex: 1 }} contentFit="contain" nativeControls />;
 }
-
-type Row = { kind: 'day'; key: string; label: string } | { kind: 'msg'; key: string; m: ChatMessage };
-
-function Bubble({
-  m,
-  colors,
-  partnerUserId,
-  onLongPress,
-}: {
-  m: ChatMessage;
-  colors: ThemeColors;
-  partnerUserId: string;
-  onLongPress: (m: ChatMessage) => void;
-}) {
-  const failed = m.mine && m.status === 'failed';
+function Viewer({ m, onClose }: { m: Message; onClose: () => void }) {
+  const url = useFileUrl(m.media);
+  const { top } = useSafeAreaInsets();
   return (
-    <View style={[styles.bubbleRow, m.mine ? styles.mineRow : styles.theirsRow]} testID="message">
-      <TouchableOpacity
-        activeOpacity={0.8}
-        onLongPress={() => onLongPress(m)}
-        delayLongPress={350}
-        style={styles.bubbleTouch}
-      >
-        <View
-          style={[
-            styles.bubble,
-            m.mine
-              ? [styles.mine, { backgroundColor: colors.outgoingBubble }]
-              : [styles.theirs, { backgroundColor: colors.incomingBubble }],
-          ]}
-        >
-          <Text style={[styles.text, { color: colors.text }]}>{m.text}</Text>
-          <View style={styles.meta}>
-            <Text style={[styles.time, { color: colors.textDim }]}>{clock(m.at)}</Text>
-            {failed ? (
-              <TouchableOpacity
-                onPress={() => retryMessage(partnerUserId, m.id)}
-                hitSlop={10}
-                accessibilityLabel="Not sent. Tap to try again"
-              >
-                <MessageStatusIcon status="failed" size={12} />
-              </TouchableOpacity>
-            ) : m.mine ? (
-              <MessageStatusIcon status={m.status ?? 'sent'} size={12} />
-            ) : null}
-          </View>
-          {failed ? (
-            <Text style={[styles.failed, { color: colors.error }]}>Not sent. Tap the clock to try again.</Text>
-          ) : null}
+    <Modal visible animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+      <View style={{ flex: 1, backgroundColor: '#05080B', paddingTop: top }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', padding: 8 }}>
+          <IconBtn name="close" label="Close" color="#fff" onPress={onClose} />
+          <IconBtn name="share-outline" label="Save or share" color="#fff" onPress={() => m.media?.uri && void shareFile(m.media.uri, m.media.mime, m.media.name).catch(() => undefined)} />
         </View>
-      </TouchableOpacity>
-    </View>
+        {url ? m.kind === 'video' ? <Movie url={url} /> : <Image source={{ uri: url }} style={{ flex: 1 }} contentFit="contain" accessibilityLabel="Photo" /> : null}
+      </View>
+    </Modal>
+  );
+}
+function SendPreview({ items, name, onSend, onClose }: { items: Picked[]; name: string; onSend: () => void; onClose: () => void }) {
+  const c = useColors();
+  const insets = useSafeAreaInsets();
+  const big = items.find(tooBig);
+  return (
+    <Modal visible animationType="slide" onRequestClose={onClose} statusBarTranslucent>
+      <View style={{ flex: 1, backgroundColor: c.bg, paddingTop: insets.top, paddingBottom: insets.bottom + 12 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', padding: 8, gap: 4 }}>
+          <IconBtn name="close" label="Cancel" color={c.text} onPress={onClose} />
+          <Text numberOfLines={1} style={{ flex: 1, color: c.text, fontFamily: F.heading, fontSize: 19 }}>Send to {name}</Text>
+        </View>
+        <FlatList
+          data={items}
+          keyExtractor={(i) => i.uri}
+          contentContainerStyle={{ padding: 16, gap: 14 }}
+          renderItem={({ item }) => item.kind === 'image' ? (
+            <Image source={{ uri: item.uri }} accessibilityLabel="Photo to send" style={{ width: '100%', aspectRatio: Math.max(0.7, (item.width ?? 4) / (item.height ?? 3)), borderRadius: 16, backgroundColor: c.bg3 }} contentFit="contain" />
+          ) : (
+            <View style={{ borderRadius: 16, backgroundColor: c.bg2 }}><Row icon={item.kind === 'video' ? 'videocam-outline' : 'document-outline'} label={item.name ?? (item.kind === 'video' ? 'Video' : 'File')} hint={item.size ? fileSize(item.size) : undefined} /></View>
+          )}
+        />
+        <View style={{ paddingHorizontal: 16, gap: 10 }}>
+          {big ? <T style={{ color: c.danger }}>{big.name ?? 'This video'} is too big. The limit is {big.kind === 'video' ? '50' : big.kind === 'image' ? '10' : '20'} MB.</T> : null}
+          <Btn title={items.length > 1 ? `Send ${items.length}` : 'Send'} icon="send" disabled={!!big} onPress={onSend} />
+        </View>
+      </View>
+    </Modal>
+  );
+}
+function MessageInfo({ m, chat, onClose }: { m: Message; chat: ChatWithMessages; onClose: () => void }) {
+  const c = useColors();
+  const { client } = useApp();
+  const { bottom } = useSafeAreaInsets();
+  const when = (at?: number) => (at ? (listTime(at) === clock(at) ? clock(at) : `${listTime(at)}, ${clock(at)}`) : 'Not yet');
+  const line = (st: 'sent' | 'delivered' | 'read', label: string, at?: number) => <Row key={st} label={label} right={<View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><T dim>{when(at)}</T><StatusIcon status={st} /></View>} />;
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
+      <Pressable accessibilityLabel="Close" style={{ flex: 1, backgroundColor: c.overlay }} onPress={onClose} />
+      <View style={{ backgroundColor: c.bg2, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingTop: 18, paddingBottom: bottom + 16, maxHeight: '70%' }}>
+        <Text style={{ color: c.text, fontFamily: F.heading, fontSize: 18, paddingHorizontal: 20, paddingBottom: 6 }}>Message info</Text>
+        {line('sent', 'Sent', m.at)}
+        {chat.kind === 'direct' ? [line('delivered', 'Delivered', m.deliveredAt ?? m.readAt), line('read', 'Read', m.readAt)] : (
+          <FlatList data={(chat.group?.members ?? []).filter((x) => x.userId !== client.selfId)} keyExtractor={(x) => x.userId} renderItem={({ item }) => <Row label={client.nameOf(item.userId)} right={<StatusIcon status={m.receipts?.[item.userId] ?? 'sent'} />} />} />
+        )}
+      </View>
+    </Modal>
   );
 }
 
-export default function ConversationScreen() {
-  const { colors } = useThemeContext();
-  const { chatId, name } = useLocalSearchParams<{ chatId: string; name?: string }>();
-  const chat = useConversation(chatId);
-  const online = useConnected();
-  const [draft, setDraft] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const title = chat?.name || name || 'Chat';
-  const stub = getMessageCrypto().mode === 'stub';
-  // S4-C7: block / report need the other person's number, known from the contacts sync.
-  const phone = contactFor(chatId)?.e164 ?? null;
-  const [blocked, setBlocked] = useState(false);
+export default function ChatScreen() {
+  const { chatId } = useLocalSearchParams<{ chatId: string }>();
+  const chat = useChat(chatId);
+  useEffect(() => {
+    if (!chat) goBack();
+  }, [chat]);
+  return chat ? <Conversation key={chat.id} chat={chat} /> : null;
+}
+
+function Conversation({ chat }: { chat: ChatWithMessages }) {
+  const c = useColors();
+  const { client, calls, files } = useApp();
+  const { toast, ask, sheet, fail } = useTools();
+  const { bottom } = useSafeAreaInsets();
+  const focused = useIsFocused();
+  const blocked = useBlocked();
+  const isBlocked = chat.kind === 'direct' && blocked.has(chat.id);
+  const canSend = client.canSend(chat) && !isBlocked;
+  const [draft, setDraft] = useState(drafts.get(chat.id) ?? '');
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [picked, setPicked] = useState<Picked[] | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [open, setOpen] = useState<Message | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [search, setSearch] = useState<string | null>(null);
+  const [hit, setHit] = useState(0);
+  const [flash, setFlash] = useState('');
+  const list = useRef<FlatList<Message>>(null);
+  const input = useRef<TextInput>(null);
 
   useEffect(() => {
-    if (!phone) return;
-    let alive = true;
-    isBlocked(phone)
-      .then((b) => {
-        if (alive) setBlocked(b);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [phone]);
+    client.setOpenChat(focused ? chat.id : null);
+    return () => client.setOpenChat(null);
+  }, [focused, chat.id, client]);
+  useEffect(() => void drafts.set(chat.id, draft), [draft, chat.id]);
 
-  const needPhone = () =>
-    Alert.alert(
-      'Not available',
-      'Block and report work for people in your contacts. Add this number to your contacts first.',
-    );
+  // The newest first: the list is drawn upside down, so it always starts at the end.
+  const rows = useMemo(() => [...chat.messages].reverse(), [chat.messages]);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const jump = useCallback((id: string) => {
+    const index = rowsRef.current.findIndex((m) => m.id === id);
+    if (index < 0) return toast('That message is not on this phone');
+    list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+    setFlash(id);
+    setTimeout(() => setFlash((f) => (f === id ? '' : f)), 1600);
+  }, [toast]);
 
-  const doBlock = useCallback(() => {
-    if (!phone) return needPhone();
-    Alert.alert(`Block ${title}?`, "Blocked contacts can't message you, and you can't message them.", [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Block',
-        style: 'destructive',
-        onPress: () => {
-          block(phone)
-            .then(() => setBlocked(true))
-            .catch(() => Alert.alert('Not blocked', 'Something went wrong. Try again.'));
-        },
-      },
-    ]);
-  }, [phone, title]);
+  const remove = useCallback((m: Message) => sheet('Delete message?', [
+    m.mine && !m.deleted && !m.queued && m.status !== 'failed' && client.canSend(chat) && { icon: 'trash-outline', label: 'Delete for everyone', danger: true, run: () => void client.deleteForEveryone(m.id).catch(fail) },
+    { icon: 'phone-portrait-outline', label: 'Delete for me', danger: true, run: () => void client.deleteForMe(m.id) },
+  ]), [chat, client, fail, sheet]);
+  const answer = useCallback((m: Message) => {
+    setReplyTo(m);
+    setTimeout(() => input.current?.focus(), 80);
+  }, []);
+  const act = useMemo<MessageActions>(() => ({
+    jump,
+    open: (m) => (m.kind === 'file' ? m.media?.uri && void shareFile(m.media.uri, m.media.mime, m.media.name).catch(() => toast('This file could not be opened')) : setOpen(m)),
+    callBack: (video) => void (chat.kind === 'direct' && !chat.gone && !isBlocked && calls.start(chat.id, video)),
+    reply: answer,
+    menu: (m) => sheet(shortPreview(m, client.nameOf), [
+      canSend && !m.deleted && !m.waiting && m.kind !== 'call' && { icon: 'arrow-undo-outline', label: 'Reply', run: () => answer(m) },
+      m.kind === 'text' && !m.deleted && !m.waiting && { icon: 'copy-outline', label: 'Copy', run: () => void Clipboard.setStringAsync(m.text).then(() => toast('Copied')) },
+      !!m.media?.uri && !m.deleted && { icon: 'share-outline', label: 'Save or share', run: () => void shareFile(m.media!.uri!, m.media!.mime, m.media!.name).catch(() => toast('This file could not be opened')) },
+      m.mine && !m.deleted && m.kind !== 'call' && { icon: 'information-circle-outline', label: 'Info', run: () => setInfo(m.id) },
+      { icon: 'trash-outline', label: 'Delete', danger: true, run: () => remove(m) },
+    ]),
+  }), [answer, calls, canSend, chat.gone, chat.id, chat.kind, client, isBlocked, jump, remove, sheet, toast]);
 
-  const doUnblock = useCallback(() => {
-    if (!phone) return needPhone();
-    unblock(phone)
-      .then(() => setBlocked(false))
-      .catch(() => Alert.alert('Not unblocked', 'Something went wrong. Try again.'));
-  }, [phone]);
-
-  const doReport = useCallback(
-    (m: ChatMessage | undefined, alsoBlock: boolean) => {
-      if (!phone) return needPhone();
-      const evidence = m ? buildEvidence(chat?.messages ?? [], m.id, title, Date.now()) : [];
-      report(phone, evidence)
-        .then(() => (alsoBlock ? block(phone).then(() => setBlocked(true)) : undefined))
-        .then(() =>
-          Alert.alert(
-            'Report sent',
-            alsoBlock
-              ? `Thanks. Sealine's team will review it. ${title} is blocked.`
-              : "Thanks. Sealine's team will review it.",
-          ),
-        )
-        .catch(() => Alert.alert('Report not sent', 'Something went wrong. Try again.'));
-    },
-    [phone, title, chat?.messages],
-  );
-
-  const confirmReport = useCallback(
-    (m: ChatMessage | undefined) => {
-      Alert.alert(
-        `Report ${title}?`,
-        "The last messages of this chat (up to 20, from the last 7 days) are sent to Sealine's team. They are kept for 30 days.",
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Report', onPress: () => doReport(m, false) },
-          { text: 'Report and block', style: 'destructive', onPress: () => doReport(m, true) },
-        ],
-      );
-    },
-    [title, doReport],
-  );
-
-  const openMenu = () => {
-    const lastTheirs = [...(chat?.messages ?? [])].reverse().find((x) => !x.mine);
-    Alert.alert(title, undefined, [
-      blocked ? { text: 'Unblock', onPress: doUnblock } : { text: 'Block', style: 'destructive', onPress: doBlock },
-      { text: 'Report', onPress: () => confirmReport(lastTheirs ?? chat?.messages.at(-1)) },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
-  };
-
-  const onLongPress = (m: ChatMessage) => {
-    if (m.mine) return;
-    confirmReport(m);
-  };
-
-  // On screen: create the chat if it is new, clear its unread badge.
+  // ── Search in this chat (PRD 5.18): newest result first ──
+  const q = (search ?? '').trim().toLowerCase();
+  const hits = useMemo(() => (q ? rows.filter((m) => m.kind === 'text' && !m.deleted && m.text.toLowerCase().includes(q)).map((m) => m.id) : []), [q, rows]);
+  const firstHit = hits[0];
   useEffect(() => {
-    openChat(chatId, name);
-    return () => closeChat();
-  }, [chatId, name]);
-
-  // Newest first, because the list is drawn upside down (inverted).
-  const rows = useMemo(() => {
-    const out: Row[] = [];
-    const msgs = chat?.messages ?? [];
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const m = msgs[i]!;
-      out.push({ kind: 'msg', key: m.id, m });
-      const prev = msgs[i - 1];
-      if (!prev || dayLabel(prev.at) !== dayLabel(m.at)) {
-        out.push({ kind: 'day', key: `day-${m.id}`, label: dayLabel(m.at) });
-      }
-    }
-    return out;
-  }, [chat?.messages]);
+    setHit(0);
+    if (firstHit) jump(firstHit);
+  }, [q, firstHit, jump]);
+  const step = (d: number) => {
+    if (!hits.length) return;
+    const n = (hit + d + hits.length) % hits.length;
+    setHit(n);
+    jump(hits[n]!);
+  };
 
   const over = draft.length > MAX_TEXT_LENGTH;
-
   const send = () => {
-    const r = sendText(chatId, draft);
-    if (r === 'too_long') {
-      setError(`Messages can be up to ${MAX_TEXT_LENGTH.toLocaleString()} characters.`);
-      return;
-    }
-    setError(null);
-    if (r === 'ok') setDraft('');
+    const r = client.sendText(chat.id, draft, replyTo?.id);
+    if (r === 'too_long') return toast(`Messages can be up to ${MAX_TEXT_LENGTH.toLocaleString()} characters.`);
+    if (r !== 'ok') return;
+    setDraft('');
+    setReplyTo(null);
+    list.current?.scrollToOffset({ offset: 0, animated: true });
   };
+  const sendFiles = async (items: Picked[]) => {
+    setPicked(null);
+    for (const { uri, size, ...i } of items) {
+      try {
+        const own = await files.keep(uri, i.mime, i.name);
+        const bytes = size ?? (await files.read(own)).length;
+        if (client.sendMedia(chat.id, i.kind, { ...i, uri: own, size: bytes }) === 'too_big') {
+          await files.remove(own);
+          toast('That file is too big');
+        }
+      } catch {
+        toast('That file could not be opened');
+      }
+    }
+    list.current?.scrollToOffset({ offset: 0, animated: true });
+  };
+  const settings = (what: string) => ask({ title: `${what} is off for this app`, text: `Turn it on in your phone's settings to use this.`, ok: 'Open settings', run: () => Linking.openSettings() });
+  const choose = async (get: () => Promise<Picked[] | 'denied'>) => {
+    try {
+      const r = await get();
+      if (r === 'denied') settings('The camera');
+      else if (r.length) setPicked(r);
+    } catch {
+      toast('That file could not be opened');
+    }
+  };
+  const attach = () => sheet('Send', [
+    { icon: 'images-outline', label: 'Photo or video', run: () => void choose(pickMedia) },
+    { icon: 'camera-outline', label: 'Camera', run: () => void choose(takeMedia) },
+    { icon: 'document-outline', label: 'Document', run: () => void choose(pickFiles) },
+  ]);
+  const startRecording = async () => ((await askMicrophone()) ? setRecording(true) : settings('The microphone'));
+  const showInfo = () => (chat.kind === 'group' ? router.push({ pathname: '/group/[groupId]', params: { groupId: chat.id } }) : router.push({ pathname: '/contact/[userId]', params: { userId: chat.id } }));
+  const inGroup = chat.kind === 'group' && !chat.group?.left;
+  const more = () => sheet(chat.name, [
+    { icon: 'information-circle-outline', label: chat.kind === 'group' ? 'Group info' : 'View contact', run: showInfo },
+    { icon: 'search', label: 'Search in chat', run: () => setSearch('') },
+    { icon: chat.muted ? 'notifications-outline' : 'notifications-off-outline', label: chat.muted ? 'Unmute' : 'Mute notifications', run: () => void client.setMuted(chat.id, !chat.muted).catch(fail) },
+    !chat.gone && { icon: 'flag-outline', label: 'Report', run: () => router.push({ pathname: '/report/[chatId]', params: { chatId: chat.id } }) },
+    { icon: 'trash-outline', label: inGroup ? 'Clear messages' : 'Delete chat', danger: true, run: () => ask({
+      title: inGroup ? 'Clear this chat?' : 'Delete this chat?', danger: true, ok: inGroup ? 'Clear' : 'Delete',
+      text: `All messages in it are removed from this phone and can't be brought back.${inGroup ? ' You stay in the group.' : ''}`,
+      run: async () => {
+        if (inGroup) return client.clearChat(chat.id);
+        goBack();
+        await client.deleteChat(chat.id);
+      },
+    }) },
+  ]);
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.bg2 }]} edges={['top', 'bottom']}>
-      <StatusBar barStyle={colors.statusBar as StatusBarStyle} backgroundColor={colors.bg} />
-      <View style={[styles.header, { backgroundColor: colors.bg, borderBottomColor: colors.border }]}>
-        <TouchableOpacity onPress={() => router.back()} hitSlop={8} accessibilityLabel="Back">
-          <Ionicons name="chevron-back" size={24} color={colors.text} />
-        </TouchableOpacity>
-        <ChatAvatar name={title} size={36} />
-        <View style={styles.headerText}>
-          <Text style={[styles.name, { color: colors.text }]} numberOfLines={1}>
-            {title}
-          </Text>
-          <Text style={[styles.sub, { color: colors.textDim }]} numberOfLines={1}>
-            {stub ? 'Test mode: not encrypted yet' : 'End-to-end encrypted'}
-          </Text>
-        </View>
-        <TouchableOpacity onPress={openMenu} hitSlop={8} accessibilityLabel="More options">
-          <Ionicons name="ellipsis-vertical" size={20} color={colors.text} />
-        </TouchableOpacity>
+    <SafeAreaView edges={['top', 'left', 'right']} style={{ flex: 1, backgroundColor: c.bg }}>
+      <View style={[s.head, { borderBottomColor: c.border }]}>
+        <IconBtn name="arrow-back" label="Back" onPress={goBack} color={c.text} />
+        <Pressable accessibilityRole="button" accessibilityLabel={`About ${chat.name}`} onPress={showInfo} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 11 }}>
+          <ChatAvatar chat={chat} size={40} />
+          <View style={{ flex: 1 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              <Text numberOfLines={1} style={{ flexShrink: 1, color: c.text, fontFamily: F.bold, fontSize: 17 }}>{chat.name}</Text>
+              {chat.muted ? <Ionicons name="notifications-off" size={13} color={c.textMuted} /> : null}
+            </View>
+            <Subtitle chat={chat} />
+          </View>
+        </Pressable>
+        {chat.kind === 'direct' && !chat.gone && !isBlocked ? (
+          <>
+            <IconBtn name="videocam-outline" label="Video call" onPress={() => void calls.start(chat.id, true)} color={c.text} />
+            <IconBtn name="call-outline" label="Voice call" onPress={() => void calls.start(chat.id, false)} color={c.text} size={21} />
+          </>
+        ) : null}
+        <IconBtn name="ellipsis-vertical" label="More" onPress={more} size={20} />
       </View>
-
-      {!online ? (
-        <View style={styles.recon} accessibilityRole="alert">
-          <Text style={styles.reconText}>Reconnecting… messages you write will send when you&apos;re back online.</Text>
+      {search !== null ? (
+        <View style={[s.search, { borderBottomColor: c.border }]}>
+          <TextInput autoFocus value={search} onChangeText={setSearch} placeholder="Search in this chat" placeholderTextColor={c.textMuted} accessibilityLabel="Search in this chat" style={{ flex: 1, color: c.text, fontFamily: F.body, fontSize: 16, minHeight: 44 }} />
+          <T dim size={13}>{hits.length ? `${hit + 1} of ${hits.length}` : q ? 'No results' : ''}</T>
+          <IconBtn name="chevron-up" label="Older result" size={20} onPress={() => step(1)} />
+          <IconBtn name="chevron-down" label="Newer result" size={20} onPress={() => step(-1)} />
+          <IconBtn name="close" label="Close search" size={20} onPress={() => setSearch(null)} />
         </View>
       ) : null}
-
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.chatBg }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <FlatList
-          inverted
+          ref={list}
           data={rows}
-          keyExtractor={(r) => r.key}
-          contentContainerStyle={styles.list}
-          renderItem={({ item }) =>
-            item.kind === 'day' ? (
-              <Text style={[styles.day, { color: colors.textDim }]}>{item.label}</Text>
-            ) : (
-              <Bubble m={item.m} colors={colors} partnerUserId={chatId} onLongPress={onLongPress} />
-            )
-          }
-          ListEmptyComponent={
-            <Text style={[styles.empty, { color: colors.textDim }]}>No messages yet. Say hello!</Text>
+          inverted
+          keyExtractor={(m) => m.id}
+          initialNumToRender={20}
+          maxToRenderPerBatch={16}
+          windowSize={11}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+          maintainVisibleContentPosition={{ minIndexForVisible: 1, autoscrollToTopThreshold: 80 }}
+          contentContainerStyle={{ paddingTop: 12, paddingBottom: 16 }}
+          onScrollToIndexFailed={(e) => {
+            list.current?.scrollToOffset({ offset: e.averageItemLength * e.index, animated: false });
+            setTimeout(() => list.current?.scrollToIndex({ index: e.index, viewPosition: 0.5, animated: false }), 120);
+          }}
+          renderItem={({ item: m, index }) => {
+            const older = rows[index + 1];
+            const day = !older || dayLabel(older.at) !== dayLabel(m.at) ? dayLabel(m.at) : null;
+            const first = !!day || !older || older.kind === 'system' || older.kind === 'call' || older.senderUserId !== m.senderUserId || older.mine !== m.mine || m.at - older.at > 300_000;
+            return <MessageRow m={m} chat={chat} first={first} day={day} search={q} flash={flash === m.id} canReply={canSend} act={act} />;
+          }}
+          ListFooterComponent={
+            <View style={[s.lock, { backgroundColor: c.bg2 }]}>
+              <Text style={{ color: c.textMuted, fontFamily: F.body, fontSize: 13, lineHeight: 19, textAlign: 'center' }}><Ionicons name="lock-closed" size={12} /> Messages and calls are end-to-end encrypted. Nobody outside this chat, not even we, can read or listen to them.</Text>
+            </View>
           }
         />
-
-        {error ? <Text style={[styles.error, { color: colors.error }]}>{error}</Text> : null}
-        {draft.length >= COUNTER_FROM ? (
-          <Text style={[styles.counter, { color: over ? colors.error : colors.textDim }]}>
-            {draft.length.toLocaleString()} / {MAX_TEXT_LENGTH.toLocaleString()}
-          </Text>
-        ) : null}
-
-        {blocked ? (
-          <TouchableOpacity
-            style={[styles.composer, styles.blockedBar, { backgroundColor: colors.bg, borderTopColor: colors.border }]}
-            onPress={doUnblock}
-            accessibilityRole="button"
-          >
-            <Text style={[styles.blockedText, { color: colors.textDim }]}>You blocked {title}. Tap to unblock.</Text>
-          </TouchableOpacity>
-        ) : (
-          <View style={[styles.composer, { backgroundColor: colors.bg, borderTopColor: colors.border }]}>
-            <TextInput
-              style={[styles.input, { color: colors.text, backgroundColor: colors.inputBg }]}
-              placeholder="Message"
-              placeholderTextColor={colors.textDim}
-              value={draft}
-              onChangeText={setDraft}
-              multiline
-              accessibilityLabel={`Message ${title}`}
-            />
-            <TouchableOpacity
-              style={[styles.send, { backgroundColor: colors.accent, opacity: !draft.trim() || over ? 0.4 : 1 }]}
-              onPress={send}
-              disabled={!draft.trim() || over}
-              accessibilityLabel="Send"
-            >
-              <Ionicons name="send" size={18} color="#fff" />
-            </TouchableOpacity>
-          </View>
-        )}
+        <View style={{ backgroundColor: c.bg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.border, paddingBottom: Math.max(bottom, 8) }}>
+          {replyTo && canSend ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 6, paddingTop: 8 }}>
+              <View style={{ flex: 1, borderLeftWidth: 3, borderLeftColor: c.accent, paddingLeft: 10 }}>
+                <T bold size={13} style={{ color: c.accent }}>{replyTo.mine ? 'You' : client.nameOf(replyTo.senderUserId ?? chat.id)}</T>
+                <T dim size={14} lines={1}>{shortPreview(replyTo, client.nameOf)}</T>
+              </View>
+              <IconBtn name="close" label="Cancel reply" size={20} onPress={() => setReplyTo(null)} />
+            </View>
+          ) : null}
+          {!canSend ? (
+            <View style={{ padding: 16, alignItems: 'center', gap: 10 }}>
+              <T dim center>{isBlocked ? `You blocked ${chat.name}.` : chat.kind === 'group' ? (chat.group?.left ? 'You can no longer send messages to this group.' : 'Only admins can send messages here.') : 'This person deleted their account.'}</T>
+              {isBlocked ? <Btn small kind="plain" title="Unblock" onPress={() => void blocked.unblock({ userId: chat.id }).then(() => toast('Unblocked')).catch(fail)} /> : null}
+            </View>
+          ) : (
+            <View style={{ flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 6, paddingTop: 8, gap: 2 }}>
+              {recording ? <VoiceRecorder onDone={(parts) => (setRecording(false), parts.length > 0 && void sendFiles(parts))} /> : (
+                <>
+                  <IconBtn name="add" label="Attach" size={27} onPress={attach} />
+                  <TextInput
+                    ref={input}
+                    multiline
+                    value={draft}
+                    onChangeText={(t) => (setDraft(t), client.sendTyping(chat.id, t.trim() !== ''))}
+                    placeholder="Message"
+                    placeholderTextColor={c.textMuted}
+                    accessibilityLabel={`Message ${chat.name}`}
+                    style={{ flex: 1, maxHeight: 132, minHeight: 42, color: c.text, backgroundColor: c.bg3, borderRadius: 21, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 10, fontFamily: F.body, fontSize: 16 }}
+                  />
+                  {draft.trim() ? <IconBtn name="send" label="Send" color="#fff" size={19} disabled={over} style={{ backgroundColor: '#0C8378', marginLeft: 6 }} onPress={send} /> : <IconBtn name="mic-outline" label="Record a voice message" onPress={() => void startRecording()} style={{ marginLeft: 4 }} />}
+                </>
+              )}
+            </View>
+          )}
+          {draft.length > MAX_TEXT_LENGTH - 2000 ? <T dim size={12} style={{ textAlign: 'right', paddingRight: 16, ...(over ? { color: c.danger } : {}) }}>{draft.length.toLocaleString()} / {MAX_TEXT_LENGTH.toLocaleString()}</T> : null}
+        </View>
       </KeyboardAvoidingView>
+      {picked ? <SendPreview items={picked} name={chat.name} onSend={() => void sendFiles(picked)} onClose={() => setPicked(null)} /> : null}
+      {open ? <Viewer m={open} onClose={() => setOpen(null)} /> : null}
+      {info && client.store.message(info) ? <MessageInfo m={client.store.message(info)!.message} chat={chat} onClose={() => setInfo(null)} /> : null}
     </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1 },
-  flex: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingTop: Platform.OS === 'ios' ? 8 : 18,
-    paddingBottom: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  headerText: { flex: 1, minWidth: 0 },
-  name: { fontSize: 15, fontFamily: FONTS.bodyMedium },
-  sub: { fontSize: 11.5, fontFamily: FONTS.body, marginTop: 1 },
-  list: { paddingHorizontal: 12, paddingVertical: 10 },
-  day: { alignSelf: 'center', fontSize: 11, fontFamily: FONTS.bodyMedium, marginVertical: 10 },
-  bubbleRow: { flexDirection: 'row', marginVertical: 2 },
-  mineRow: { justifyContent: 'flex-end' },
-  theirsRow: { justifyContent: 'flex-start' },
-  bubbleTouch: { maxWidth: '80%' },
-  blockedBar: { justifyContent: 'center', paddingVertical: 14 },
-  blockedText: { fontSize: 13, fontFamily: FONTS.body, textAlign: 'center' },
-  bubble: { maxWidth: '100%', paddingHorizontal: 12, paddingTop: 8, paddingBottom: 6, borderRadius: 16 },
-  mine: { borderBottomRightRadius: 4 },
-  theirs: { borderBottomLeftRadius: 4 },
-  text: { fontSize: 15, fontFamily: FONTS.body, lineHeight: 20 },
-  meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, marginTop: 2 },
-  time: { fontSize: 10.5, fontFamily: FONTS.body },
-  failed: { fontSize: 11, fontFamily: FONTS.body, marginTop: 2 },
-  recon: { backgroundColor: '#E0A93B', paddingVertical: 6, paddingHorizontal: 16 },
-  reconText: { color: '#111', fontSize: 12, fontFamily: FONTS.bodyMedium },
-  empty: { textAlign: 'center', fontSize: 13, fontFamily: FONTS.body, marginTop: 30, transform: [{ scaleY: -1 }] },
-  error: { fontSize: 12.5, fontFamily: FONTS.body, paddingHorizontal: 16, paddingBottom: 4 },
-  counter: { fontSize: 11.5, fontFamily: FONTS.body, paddingHorizontal: 16, paddingBottom: 4, textAlign: 'right' },
-  composer: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  input: {
-    flex: 1,
-    maxHeight: 120,
-    minHeight: 40,
-    borderRadius: 20,
-    paddingHorizontal: 14,
-    paddingTop: 10,
-    paddingBottom: 10,
-    fontSize: 15,
-    fontFamily: FONTS.body,
-  },
-  send: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+const s = StyleSheet.create({
+  head: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4, minHeight: 60, borderBottomWidth: StyleSheet.hairlineWidth },
+  search: { flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 4, borderBottomWidth: StyleSheet.hairlineWidth },
+  lock: { alignSelf: 'center', maxWidth: '86%', borderRadius: 14, paddingHorizontal: 16, paddingVertical: 10, marginTop: 10 },
 });

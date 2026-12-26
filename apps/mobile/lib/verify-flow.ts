@@ -1,9 +1,9 @@
 // lib/verify-flow.ts
 //
-// S4-C2 — Pure helpers for the "Verify your number" screen (reverse SMS).
+// Pure helpers for the "Verify your number" screen (reverse SMS).
 // No React, no network: everything here is unit-tested in verify-flow.test.ts.
 
-/** What the server answers on POST /onboarding/verify/check (S4-B1). */
+/** What the server answers on POST /onboarding/verify/check. */
 export type VerifyCheckResult =
   | { status: 'waiting' }
   | { status: 'wrong_number'; attemptsRemaining: number }
@@ -29,6 +29,8 @@ export type VerifyScreenState =
   | { kind: 'too_many_attempts'; secondsRemaining: number }
   | { kind: 'cooldown'; secondsRemaining: number } // start refused: wait, then retry
   | { kind: 'expired' }
+  | { kind: 'banned' }
+  | { kind: 'number_cooldown'; secondsRemaining: number } // the account with this number was deleted a short time ago
   | { kind: 'unavailable' } // server has no gateway configured
   | { kind: 'error'; message: string }
   | { kind: 'success' };
@@ -72,6 +74,10 @@ export function stateFromStartError(err: unknown): VerifyScreenState {
   const seconds = Number(e?.body?.secondsRemaining);
   const wait = Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 30;
 
+  if (code === 'ACCOUNT_BANNED') return { kind: 'banned' };
+  if (code === 'NUMBER_COOLDOWN') return { kind: 'number_cooldown', secondsRemaining: wait };
+  if (code === 'NUMBER_IN_USE') return { kind: 'error', message: 'There is already an account with this number.' };
+  if (code === 'SAME_NUMBER') return { kind: 'error', message: 'This is already your number.' };
   if (code === 'LOCKED_OUT') return { kind: 'too_many_attempts', secondsRemaining: wait };
   if (code === 'RESEND_COOLDOWN_ACTIVE') return { kind: 'cooldown', secondsRemaining: wait };
   if (e?.status === 429) return { kind: 'cooldown', secondsRemaining: 60 };

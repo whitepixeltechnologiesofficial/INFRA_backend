@@ -1,67 +1,83 @@
-// lib/push.ts
+// Notifications. They say WHO wrote or called, never what (PRD 5.12).
 //
-// S4-C8 — Register this phone's push token with the backend (TAD §6.8,
-// §10.1): POST /push/register { token, platform }. The platform column says
-// which service delivers to it: android -> FCM, ios -> APNs.
-//
-// When there is no token, the app still works (PRD: no permission is a hard
-// blocker); messages arrive whenever the app is open. A token is NOT
-// available:
-//   - in Expo Go (Android, Expo SDK 53+ removed remote push from Expo Go):
-//     a development build with Firebase set up (google-services.json) is needed;
-//   - on iPhone until the Apple Developer account exists (TAD §4: APNs is
-//     opened at Samson's decision);
-//   - when the user says no to notifications.
-// Sending the pushes from the backend is not built yet (KNOWN_ISSUES.md).
-
-import { Platform } from 'react-native';
+// With the app closed, the backend sends them through Google (FCM) or Apple
+// (APNs); that needs the keys of those services (LAUNCH.md). While the app is
+// still running behind another app, it shows them itself.
+import { AppState, Platform } from 'react-native';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import * as Notifications from 'expo-notifications';
-import * as SecureStore from 'expo-secure-store';
-import { API_BASE, authPost } from './api';
+import { APP_NAME } from '@wpt/shared';
+import { authPost } from './api';
 
-export type PushResult = 'registered' | 'denied' | 'unavailable' | 'error';
+const native = Platform.OS === 'android' || Platform.OS === 'ios';
+let remote = false;
+export const isOnScreen = (): boolean => AppState.currentState === 'active' || !native;
 
-export async function registerPushToken(): Promise<PushResult> {
-  if (Platform.OS !== 'android' && Platform.OS !== 'ios') return 'unavailable';
-  if (Constants.executionEnvironment === ExecutionEnvironment.StoreClient) return 'unavailable'; // Expo Go
+if (native) {
+  // The open app shows messages and calls itself.
+  Notifications.setNotificationHandler({ handleNotification: async () => ({ shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false }) });
+}
 
+/** Android groups notifications in channels the person can turn off one by one. */
+async function channels(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  const lockscreenVisibility = Notifications.AndroidNotificationVisibility.PUBLIC;
+  await Notifications.setNotificationChannelAsync('messages', { name: 'Messages', importance: Notifications.AndroidImportance.HIGH, lockscreenVisibility });
+  await Notifications.setNotificationChannelAsync('calls', { name: 'Incoming calls', importance: Notifications.AndroidImportance.MAX, lockscreenVisibility, vibrationPattern: [0, 800, 800, 800, 800, 800], sound: 'default', bypassDnd: false });
+}
+export async function notificationState(): Promise<'on' | 'ask' | 'off'> {
+  if (!native) return 'off';
+  const p = await Notifications.getPermissionsAsync();
+  return p.granted ? 'on' : p.canAskAgain ? 'ask' : 'off';
+}
+export async function askNotifications(): Promise<boolean> {
+  if (!native) return false;
+  await channels(); // Android 13+ only asks once a channel exists
+  const ok = (await Notifications.requestPermissionsAsync()).granted;
+  if (ok) await registerPush();
+  return ok;
+}
+
+/** Tells the backend where to reach this phone. Never asks for permission itself. */
+export async function registerPush(): Promise<void> {
+  if (!native || Constants.executionEnvironment === ExecutionEnvironment.StoreClient) return;
   try {
-    if (Platform.OS === 'android') {
-      // Android 13+: the permission prompt only appears once a channel exists.
-      await Notifications.setNotificationChannelAsync('messages', {
-        name: 'Messages',
-        importance: Notifications.AndroidImportance.HIGH,
-      });
-    }
-    let perm = await Notifications.getPermissionsAsync();
-    if (!perm.granted && perm.canAskAgain) perm = await Notifications.requestPermissionsAsync();
-    if (!perm.granted) return 'denied';
-
+    await channels();
+    if (!(await Notifications.getPermissionsAsync()).granted) return;
     const { data } = await Notifications.getDevicePushTokenAsync();
-    if (typeof data !== 'string' || !data) return 'unavailable';
+    if (typeof data !== 'string' || !data) return;
     await authPost('/push/register', { token: data, platform: Platform.OS });
-    return 'registered';
-  } catch (err) {
-    console.warn('Push token not registered:', err instanceof Error ? err.message : String(err));
-    return 'error';
+    remote = true;
+  } catch (e) {
+    // No Firebase or Apple keys in this build: messages still arrive while the app runs.
+    if (__DEV__) console.log('[push] not available', e instanceof Error ? e.message : e);
   }
 }
 
-/**
- * Log out: tell the backend to forget this device's token. A plain request
- * (no refresh, no retry): if it fails, the device row is revoked anyway.
- */
-export async function unregisterPushToken(): Promise<void> {
-  try {
-    const token = await SecureStore.getItemAsync('accessToken');
-    if (!token) return;
-    await fetch(`${API_BASE}/push/unregister`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: '{}',
-    });
-  } catch {
-    /* offline: ignore */
+export async function notifyLocal(kind: 'message' | 'call', chatId: string, body: string): Promise<void> {
+  if (!native || isOnScreen() || remote) return; // the backend's own notification comes too
+  await Notifications.scheduleNotificationAsync({
+    identifier: `${kind}:${chatId}`,
+    content: { title: APP_NAME, body, sound: 'default', data: { kind, chatId } },
+    trigger: Platform.OS === 'android' ? { channelId: kind === 'call' ? 'calls' : 'messages' } : null,
+  }).catch(() => undefined);
+}
+export async function clearNotifications(): Promise<void> {
+  if (native) await Notifications.dismissAllNotificationsAsync().catch(() => undefined);
+}
+
+/** The chat of a notification the person tapped, also when that started the app. */
+export function onNotificationTap(open: (chatId: string) => void): () => void {
+  if (!native) return () => undefined;
+  const go = (r: Notifications.NotificationResponse | null) => {
+    const d = r?.notification.request.content.data as { chatId?: unknown } | undefined;
+    if (typeof d?.chatId === 'string') open(d.chatId);
+  };
+  const last = Notifications.getLastNotificationResponse();
+  if (last) {
+    go(last);
+    Notifications.clearLastNotificationResponse();
   }
+  const sub = Notifications.addNotificationResponseReceivedListener(go);
+  return () => sub.remove();
 }

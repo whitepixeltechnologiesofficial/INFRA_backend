@@ -1,111 +1,93 @@
-import { DarkTheme, DefaultTheme, ThemeProvider as NavThemeProvider } from '@react-navigation/native';
-import { Stack, useRouter, useSegments, useNavigationContainerRef } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
+import '@/lib/polyfills'; // first: secure random numbers for the encryption
 import 'react-native-reanimated';
 import { useEffect } from 'react';
-import { useFonts } from 'expo-font';
+import { DarkTheme, DefaultTheme, ThemeProvider as NavThemeProvider } from '@react-navigation/native';
 import { Lato_400Regular, Lato_400Regular_Italic, Lato_700Bold, Lato_900Black } from '@expo-google-fonts/lato';
+import { useFonts } from 'expo-font';
+import { Stack, router } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
+import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { CallOverlay } from '@/components/call-overlay';
+import { ToolsProvider } from '@/components/ui';
+import { AppProvider, useMaybeApp } from '@/lib/app';
+import { BlockedProvider } from '@/lib/blocked';
+import { onNotificationTap } from '@/lib/push';
 import { ThemeProvider, useThemeContext } from '@/providers/ThemeProvider';
-import { SessionProvider, useSessionContext } from '@/providers/SessionProvider';
-import { runCryptoSelfCheck } from '@/lib/message-crypto';
 
-// ONB-1.1 — the ONLY screens you may open without being logged in.
-const PUBLIC_SCREENS = ['index', 'splash', 'legal-acceptance', 'phone-entry', 'verify-number'];
+void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
-// Door guard: if you are not logged in and you are on any other screen,
-// go back to the splash screen. Works for taps, back buttons AND deep links.
-function AuthGate() {
-  const { isLoading, isAuthenticated } = useSessionContext();
-  const segments = useSegments();
-  const router = useRouter();
-  const navRef = useNavigationContainerRef();
-
+/** Screens before login and screens after login. The other half does not exist for the router (also not for links). */
+function Screens() {
+  const app = useMaybeApp();
+  const { colors } = useThemeContext();
   useEffect(() => {
-    if (isLoading) return;                     // wait until we know
-    const first = segments[0] ?? 'index';      // which screen are we on?
-    const isPublic = PUBLIC_SCREENS.includes(first);
-    if (!isAuthenticated && !isPublic) {
-      // back to splash.
-      //
-      // NOTE: `router.replace('/')` cannot be used here. The splash
-      // (app/index.tsx) and the tabs home (app/(tabs)/index.tsx) both resolve
-      // to "/", and Expo Router picks the tabs home — so replacing with "/"
-      // would leave the user inside the very screen this guard is blocking
-      // (e.g. a deep link straight to `(tabs)`).
-      const rootState = navRef.current?.getRootState();
-      const appStack = rootState?.routes[0]?.state;
-      if (navRef.current && appStack) {
-        navRef.current.dispatch({
-          type: 'RESET',
-          target: appStack.key,
-          payload: { index: 0, routes: [{ name: 'index' }] },
-        });
-      } else {
-        router.replace('/');
-      }
-    }
-  }, [isLoading, isAuthenticated, segments, router, navRef]);
-
-  return null;
+    if (!app) return;
+    return onNotificationTap((id) => {
+      if (app.client.store.chat(id)) router.push({ pathname: '/chat/[chatId]', params: { chatId: id } });
+    });
+  }, [app]);
+  return (
+    <>
+      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bg } }}>
+        <Stack.Screen name="index" options={{ animation: 'none' }} />
+        <Stack.Protected guard={!app}>
+          <Stack.Screen name="legal-acceptance" />
+          <Stack.Screen name="phone-entry" />
+          <Stack.Screen name="verify-number" />
+        </Stack.Protected>
+        <Stack.Protected guard={!!app}>
+          <Stack.Screen name="chats" options={{ animation: 'fade' }} />
+          <Stack.Screen name="profile-setup" options={{ gestureEnabled: false }} />
+          <Stack.Screen name="permissions" options={{ gestureEnabled: false }} />
+          <Stack.Screen name="chat/[chatId]" />
+          <Stack.Screen name="contact/[userId]" />
+          <Stack.Screen name="group/[groupId]" />
+          <Stack.Screen name="report/[chatId]" />
+          <Stack.Screen name="new-chat" />
+          <Stack.Screen name="new-group" />
+          <Stack.Screen name="settings" />
+          <Stack.Screen name="edit-profile" />
+          <Stack.Screen name="change-number" />
+          <Stack.Screen name="devices" />
+          <Stack.Screen name="scan" options={{ animation: 'slide_from_bottom' }} />
+          <Stack.Screen name="blocked" />
+          <Stack.Screen name="backup" />
+        </Stack.Protected>
+      </Stack>
+      {app ? <CallOverlay /> : null}
+    </>
+  );
 }
 
-function RootLayoutInner() {
+function Root() {
   const { colorScheme, colors } = useThemeContext();
-
-  const [fontsLoaded, fontError] = useFonts({
-    'Lato-Black': Lato_900Black,
-    'Lato-Italic': Lato_400Regular_Italic,
-    'Lato-Regular': Lato_400Regular,
-    'Lato-Bold': Lato_700Bold,
-  });
-
-  if (!fontsLoaded && !fontError) {
-    return null;
-  }
-
-  const navTheme = colorScheme === 'dark'
-    ? { ...DarkTheme, colors: { ...DarkTheme.colors, background: colors.bg, card: colors.tabBar, text: colors.text, border: colors.tabBarBorder, primary: colors.accent } }
-    : { ...DefaultTheme, colors: { ...DefaultTheme.colors, background: colors.bg, card: colors.tabBar, text: colors.text, border: colors.tabBarBorder, primary: colors.accent } };
-
+  const [loaded, failed] = useFonts({ 'Lato-Black': Lato_900Black, 'Lato-Italic': Lato_400Regular_Italic, 'Lato-Regular': Lato_400Regular, 'Lato-Bold': Lato_700Bold });
+  useEffect(() => {
+    if (loaded || failed) void SplashScreen.hideAsync().catch(() => undefined);
+  }, [loaded, failed]);
+  if (!loaded && !failed) return null;
+  const base = colorScheme === 'dark' ? DarkTheme : DefaultTheme;
   return (
-    <NavThemeProvider value={navTheme}>
-      <SessionProvider>
-        <AuthGate />
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            animation: 'slide_from_right',
-          }}
-        >
-          <Stack.Screen name="index" options={{ headerShown: false }} />
-          <Stack.Screen name="phone-entry" options={{ headerShown: false }} />
-          <Stack.Screen name="legal-acceptance" options={{ headerShown: false }} />
-          <Stack.Screen name="verify-number" options={{ headerShown: false }} />
-          <Stack.Screen name="profile-setup" options={{ headerShown: false }} />
-          <Stack.Screen name="settings" options={{ headerShown: false }} />
-          <Stack.Screen name="scan" options={{ headerShown: false, animation: 'slide_from_bottom' }} />
-          <Stack.Screen name="device-handoff" options={{ headerShown: false }} />
-          <Stack.Screen name="blocked-contacts" options={{ headerShown: false }} />
-          <Stack.Screen name="done" options={{ headerShown: false }} />
-          <Stack.Screen name="new-chat" options={{ headerShown: false }} />
-          <Stack.Screen name="chat/[chatId]" options={{ headerShown: false }} />
-          <Stack.Screen name="splash" options={{ headerShown: false }} />
-        </Stack>
-        <StatusBar style={colors.statusBar} />
-      </SessionProvider>
+    <NavThemeProvider value={{ ...base, colors: { ...base.colors, background: colors.bg, card: colors.bg, text: colors.text, border: colors.border, primary: colors.accent } }}>
+      <AppProvider>
+        <BlockedProvider>
+          <ToolsProvider>
+            <Screens />
+          </ToolsProvider>
+        </BlockedProvider>
+      </AppProvider>
+      <StatusBar style={colors.statusBar} />
     </NavThemeProvider>
   );
 }
 
 export default function RootLayout() {
-  // S4-C1: dev builds prove the crypto package loads on this phone.
-  useEffect(() => {
-    if (__DEV__) void runCryptoSelfCheck();
-  }, []);
-
   return (
-    <ThemeProvider>
-      <RootLayoutInner />
-    </ThemeProvider>
+    <SafeAreaProvider>
+      <ThemeProvider>
+        <Root />
+      </ThemeProvider>
+    </SafeAreaProvider>
   );
 }

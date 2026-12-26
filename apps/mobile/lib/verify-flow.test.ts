@@ -70,6 +70,9 @@ check('start errors map to the right states', () => {
   });
   eq(stateFromStartError({ status: 429, body: { error: 'Too many requests' } }), { kind: 'cooldown', secondsRemaining: 60 });
   eq(stateFromStartError({ status: 503, body: { error: 'VERIFICATION_UNAVAILABLE' } }), { kind: 'unavailable' });
+  eq(stateFromStartError({ status: 403, body: { error: 'ACCOUNT_BANNED' } }), { kind: 'banned' });
+  eq(stateFromStartError({ status: 403, body: { error: 'NUMBER_COOLDOWN', secondsRemaining: 7200 } }), { kind: 'number_cooldown', secondsRemaining: 7200 });
+  eq(stateFromStartError({ status: 409, body: { error: 'NUMBER_IN_USE' } }).kind, 'error');
   eq(stateFromStartError({ status: 400, body: { error: 'INVALID_PHONE' } }).kind, 'error');
   eq(stateFromStartError(new Error('Network request failed')).kind, 'error');
   eq(stateFromStartError(null).kind, 'error');

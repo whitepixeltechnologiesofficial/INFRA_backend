@@ -1,6 +1,6 @@
 // lib/contacts-sync.ts
 //
-// S4-C4 — Contact discovery on the phone (TAD §14, PRD §5.4).
+// Contact discovery on the phone (TAD §14, PRD §5.4).
 //
 //   1. Read the address book (Contacts permission).
 //   2. Normalise every number to E.164 and hash it: SHA-256(GLOBAL_SALT + E.164).
@@ -9,20 +9,20 @@
 //
 // What never leaves the phone (TAD §14.5): raw numbers, contact names,
 // how the address book is organised. The server also remembers WHICH users
-// matched, so Sealine Web can show the same New Chat list (S4-B5).
+// matched, so the web app can show the same New Chat list.
 //
-// Saved per account in AsyncStorage (`sealine.contacts.v1.<userId>`) and
-// wiped on logout (clearContacts).
+// Saved in the encrypted database of this phone and wiped on log out.
 
 import { useSyncExternalStore } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
+import type { KeyValueStore } from '@wpt/messaging';
+import { getSession } from './session';
 import * as Contacts from 'expo-contacts';
-import * as SecureStore from 'expo-secure-store';
 import { authPost } from './api';
 import { batches, countryOf, hashE164, normalizeContacts, toE164, type NormalizedContact } from './contact-hash';
 
 const SALT = process.env.EXPO_PUBLIC_GLOBAL_SALT ?? '';
-const KEY_PREFIX = 'sealine.contacts.v1.';
+const KEY = 'app:contacts';
 
 /** A contact who is on Sealine. `name` is the address-book name (stays on the phone). */
 export type SealineContact = { userId: string; name: string; e164: string };
@@ -48,12 +48,14 @@ const EMPTY: ContactsState = {
 };
 
 let state: ContactsState = EMPTY;
-let loadedFor: string | null = null;
+let store: KeyValueStore | null = null;
+let names = new Map<string, string>();
 let ownNumber: string | null = null;
 const listeners = new Set<() => void>();
 
 function set(patch: Partial<ContactsState>): void {
   state = { ...state, ...patch };
+  if (patch.onSealine) names = new Map(patch.onSealine.map((c) => [c.userId, c.name]));
   for (const l of [...listeners]) l();
 }
 
@@ -74,36 +76,22 @@ export function useContacts(): ContactsState {
   );
 }
 
-async function currentUserId(): Promise<string | null> {
-  return SecureStore.getItemAsync('userId');
+async function save(): Promise<void> {
+  await store?.set({ [KEY]: JSON.stringify({ syncedAt: state.syncedAt, onSealine: state.onSealine }) }).catch(() => undefined);
 }
-
-async function save(userId: string): Promise<void> {
+/** The saved list (fast, no network). */
+export async function loadContacts(kv: KeyValueStore): Promise<void> {
+  store = kv;
+  ownNumber = null;
   try {
-    await AsyncStorage.setItem(
-      KEY_PREFIX + userId,
-      JSON.stringify({ syncedAt: state.syncedAt, onSealine: state.onSealine }),
-    );
+    const saved = JSON.parse((await kv.get(KEY)) ?? 'null') as { syncedAt?: number; onSealine?: SealineContact[] } | null;
+    if (Array.isArray(saved?.onSealine)) set({ onSealine: saved.onSealine, syncedAt: saved.syncedAt ?? null });
   } catch {
-    /* storage full: the list still works until the app closes */
+    /* start empty */
   }
 }
-
-/** Load the saved list for the logged-in account (fast, no network). */
-export async function loadContacts(): Promise<void> {
-  const userId = await currentUserId();
-  if (!userId || loadedFor === userId) return;
-  loadedFor = userId;
-  try {
-    const raw = await AsyncStorage.getItem(KEY_PREFIX + userId);
-    const saved = raw ? (JSON.parse(raw) as { syncedAt?: number; onSealine?: SealineContact[] }) : null;
-    if (saved && Array.isArray(saved.onSealine)) {
-      set({ onSealine: saved.onSealine, syncedAt: saved.syncedAt ?? null });
-    }
-  } catch {
-    /* corrupt: start empty */
-  }
-}
+/** Address-book names by user id. */
+export const contactNames = (): Map<string, string> => names;
 
 async function ownE164(): Promise<string | null> {
   if (ownNumber) return ownNumber;
@@ -126,9 +114,8 @@ export async function requestContactsPermission(): Promise<boolean> {
 /** Find which address-book contacts are on Sealine. Safe to call often; one run at a time. */
 export async function syncContacts(): Promise<void> {
   if (state.syncing) return;
-  await loadContacts();
-  const userId = await currentUserId();
-  if (!userId) return;
+  if (!store || !getSession()) return;
+  if (Platform.OS === 'web') return set({ permission: 'denied' });
 
   const perm = await Contacts.getPermissionsAsync();
   if (perm.status !== 'granted') {
@@ -173,9 +160,9 @@ export async function syncContacts(): Promise<void> {
       onSealine,
       notOnSealine: all.filter((c) => !matchedNumbers.has(c.e164)).sort((a, b) => a.name.localeCompare(b.name)),
     });
-    await save(userId);
+    await save();
   } catch (err) {
-    set({ syncing: false, error: err instanceof Error && err.message === 'SESSION_ENDED' ? null : "Couldn't sync your contacts. Pull down to try again." });
+    set({ syncing: false, error: (err as { code?: string }).code === 'SESSION_ENDED' ? null : "Couldn't sync your contacts. Pull down to try again." });
   }
 }
 
@@ -206,8 +193,7 @@ export async function lookupNumber(raw: string): Promise<NumberLookup> {
     const contact: SealineContact = { userId: m.userId, name: local?.name || m.name || e164, e164 };
     if (!state.onSealine.some((c) => c.userId === contact.userId)) {
       set({ onSealine: [...state.onSealine, contact].sort((a, b) => a.name.localeCompare(b.name)) });
-      const userId = await currentUserId();
-      if (userId) await save(userId);
+      await save();
     }
     return { kind: 'found', contact };
   } catch {
@@ -215,21 +201,14 @@ export async function lookupNumber(raw: string): Promise<NumberLookup> {
   }
 }
 
-/** The contact for a user id, if this phone knows them. */
-export function contactFor(userId: string): SealineContact | undefined {
-  return state.onSealine.find((c) => c.userId === userId);
-}
 
-/** Log out: forget everything (memory + storage). */
-export async function clearContacts(): Promise<void> {
-  state = EMPTY;
-  loadedFor = null;
+/** Log out: forget everything in memory (the database is wiped by lib/app.tsx). */
+export function clearContacts(): void {
+  store = null;
   ownNumber = null;
-  for (const l of [...listeners]) l();
-  try {
-    const keys = await AsyncStorage.getAllKeys();
-    await AsyncStorage.multiRemove(keys.filter((k) => k.startsWith(KEY_PREFIX)));
-  } catch {
-    /* ignore */
-  }
+  set({ ...EMPTY });
+}
+/** After the user changed their own number. */
+export function ownNumberChanged(): void {
+  ownNumber = null;
 }
