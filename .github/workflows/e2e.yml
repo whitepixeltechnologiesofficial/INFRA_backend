@@ -82,7 +82,8 @@ jobs:
           NODE_ENV=production NEXT_PUBLIC_BACKEND_URL=http://localhost:4000 pnpm run build
           NODE_ENV=production nohup npx next start -p 3000 > /tmp/web.log 2>&1 &
           sleep 5
-          psql "$DATABASE_URL" -c 'TRUNCATE rate_limit_counters'
+          # The first dashboard admin becomes the owner; the tests before made some.
+          psql "$DATABASE_URL" -c 'TRUNCATE rate_limit_counters' -c 'DELETE FROM dashboard_admins'
           pnpm run test:e2e
       - name: Phone app screens
         working-directory: apps/mobile
