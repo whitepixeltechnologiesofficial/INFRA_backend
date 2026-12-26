@@ -77,11 +77,16 @@ const say = async (p: Page, text: string) => {
 const back = (p: Page) => p.getByRole('button', { name: 'Back', exact: true }).last().click();
 const row = (p: Page, name: string) => p.getByTestId('chat-row').filter({ hasText: name }).last();
 const hold = async (p: Page, text: string) => {
-  const b = (await p.getByTestId('message').filter({ hasText: text }).last().getByText(text).last().boundingBox())!;
-  await p.mouse.move(b.x + 12, b.y + b.height / 2);
-  await p.mouse.down();
-  await sleep(500);
-  await p.mouse.up();
+  // On a slow machine the list may still move while we aim: aim again.
+  for (let i = 0; i < 4; i++) {
+    await sleep(300);
+    const b = (await p.getByTestId('message').filter({ hasText: text }).last().getByText(text).last().boundingBox())!;
+    await p.mouse.move(b.x + 12, b.y + b.height / 2);
+    await p.mouse.down();
+    await sleep(700);
+    await p.mouse.up();
+    if (await p.getByRole('button', { name: 'Reply' }).last().waitFor({ timeout: 2500 }).then(() => true, () => false)) return;
+  }
 };
 
 try {
