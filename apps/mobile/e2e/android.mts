@@ -232,7 +232,10 @@ try {
 
   section('log out');
   shell('input keyevent 4');
+  await find('New chat');
+  await sleep(1500);
   await tap('Settings');
+  if (!(await sees('Preferences', 5000))) await tap('Settings');
   for (let i = 0; i < 4; i++) shell('input swipe 500 1500 500 500 200');
   await tap('Log out');
   await sleep(700);
