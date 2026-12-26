@@ -65,7 +65,7 @@ function screen(): Node[] {
   });
 }
 type What = string | RegExp;
-const fits = (n: Node, w: What) => (typeof w === 'string' ? n.text === w || n.label === w : w.test(n.text) || w.test(n.label));
+const fits = (n: Node, w: What) => (typeof w === 'string' ? [n.text, n.label].some((t) => t.toLowerCase() === w.toLowerCase()) : w.test(n.text) || w.test(n.label));
 const notResponding: string[] = [];
 async function find(w: What, ms = 20_000): Promise<Node | null> {
   const end = Date.now() + ms;
@@ -86,7 +86,7 @@ async function find(w: What, ms = 20_000): Promise<Node | null> {
     await sleep(400);
   }
 }
-const words = () => screen().map((n) => n.label || n.text).filter(Boolean).join(' | ').slice(0, 600);
+const words = () => screen().map((n) => [...new Set([n.label, n.text])].filter(Boolean).join('=')).filter(Boolean).join(' | ').slice(0, 600);
 const sees = async (w: What, ms = 20_000) => !!(await find(w, ms));
 async function tap(w: What, ms = 20_000): Promise<void> {
   const n = await find(w, ms);
