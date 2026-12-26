@@ -42,6 +42,7 @@ function Screens() {
           <Stack.Screen name="permissions" options={{ gestureEnabled: false }} />
           <Stack.Screen name="chat/[chatId]" />
           <Stack.Screen name="contact/[userId]" />
+          <Stack.Screen name="security-code/[userId]" />
           <Stack.Screen name="group/[groupId]" />
           <Stack.Screen name="report/[chatId]" />
           <Stack.Screen name="new-chat" />

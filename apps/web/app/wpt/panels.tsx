@@ -160,6 +160,20 @@ export function ContactPanel({ chat, blocked, onClose, onBlock, onUnblock, onRep
   const { client, calls } = useApp();
   const { toast } = useTools();
   const p = useLive().presenceOf(chat.id);
+  const [code, setCode] = useState<string | null>(null);
+  const showCode = () => void client.securityCode(chat.id).then((r) => setCode(r.code), (e) => toast((e as { code?: string }).code === "NO_DEVICE" ? `${chat.name} is logged out everywhere right now.` : problemText(e)));
+  if (code) {
+    return (
+      <Panel title="Security code" onClose={onClose} onBack={() => setCode(null)}>
+        <div className="gi-card">
+          <p className="gi-about">Compare these numbers with the ones on {chat.name}&rsquo;s screen, in person or in a call. If they are the same, nobody else can read this chat.</p>
+          <div className="code-grid" data-testid="security-code">{code.match(/\d{5}/g)!.map((g, i) => <span key={i}>{g}</span>)}</div>
+          <p className="gi-sub">{chat.verified ? "You compared this code. You will be told if it changes." : "The code changes when either of you uses a new phone or browser."}</p>
+          <button type="button" className={`btn ${chat.verified ? "btn-secondary" : "btn-primary"}`} onClick={() => void client.setVerified(chat.id, !chat.verified).catch((e) => toast(problemText(e)))}>{chat.verified ? "Remove the mark" : "The numbers are the same"}</button>
+        </div>
+      </Panel>
+    );
+  }
   return (
     <Panel title="Contact info" onClose={onClose}>
       <div className="gi-card">
@@ -175,7 +189,7 @@ export function ContactPanel({ chat, blocked, onClose, onBlock, onUnblock, onRep
         ) : null}
       </div>
       <Row icon="notificationsOff" label="Mute" hint="No sound or notification for this chat" end={<Switch label="Mute" on={!!chat.muted} onChange={(v) => void client.setMuted(chat.id, v).catch((e) => toast(problemText(e)))} />} />
-      <Row icon="lock" label="End-to-end encrypted" hint="Only the two of you can read messages and hear calls" />
+      <Row icon="lock" label="End-to-end encrypted" hint={chat.verified ? "Security code compared" : "Only the two of you can read messages and hear calls. Tap to compare the security code."} {...(chat.gone ? {} : { onClick: showCode })} />
       {!chat.gone ? <Row icon="ban" label={blocked ? "Unblock" : "Block"} danger={!blocked} onClick={blocked ? onUnblock : onBlock} /> : null}
       {!chat.gone ? <Row icon="flag" label="Report" danger onClick={onReport} /> : null}
     </Panel>

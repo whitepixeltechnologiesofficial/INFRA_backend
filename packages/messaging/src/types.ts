@@ -37,7 +37,7 @@ export type MediaInfo = {
 
 export type ReplyRef = { id: string; senderUserId: string; preview: string };
 
-export type GroupEventKind = "created" | "added" | "removed" | "left" | "promoted" | "demoted" | "settings" | "info";
+export type GroupEventKind = "created" | "added" | "removed" | "left" | "promoted" | "demoted" | "settings" | "info" | "security";
 export type SystemInfo = { event: GroupEventKind; actor: string | null; target: string | null };
 
 export type CallOutcome = "answered" | "missed" | "declined" | "busy" | "cancelled" | "failed" | "elsewhere";
@@ -95,6 +95,8 @@ export type Chat = {
   name: string;
   photo?: string | null;
   about?: string;
+  /** I compared the security code with this person, and no device was added since. */
+  verified?: boolean;
   /** The other person deleted their account. */
   gone?: boolean;
   muted?: boolean;

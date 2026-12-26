@@ -125,6 +125,7 @@ export function systemText(s: { event: GroupEventKind; actor: string | null; tar
     case "demoted": return `${t} ${is} no longer an admin`;
     case "settings": return `${a} changed who can send messages`;
     case "info": return `${a} changed the group info`;
+    case "security": return `${t} uses a new phone or browser. Compare the security code again.`;
   }
 }
 
@@ -623,6 +624,35 @@ export class MessagingClient {
     return this.devices.get(userId)!;
   }
 
+  // ── Security code ──
+
+  private readonly codeShownFor = new Map<string, string[]>();
+  /** 60 digits both people can compare, and whether I marked them as compared. */
+  async securityCode(userId: string): Promise<{ code: string; verified: boolean }> {
+    const theirs = await this.deviceIds(userId, true);
+    if (theirs.length === 0) throw { status: 404, code: "NO_DEVICE", body: {} };
+    await this.checkVerified(userId, theirs);
+    const code = await this.engine.securityCode(await this.deviceIds(this.d.userId), theirs);
+    this.codeShownFor.set(userId, theirs);
+    return { code, verified: !!this.store.chat(userId)?.verified };
+  }
+  async setVerified(userId: string, on: boolean): Promise<void> {
+    // Only the devices behind the digits that were on the screen, never one that joined meanwhile.
+    const compared = this.codeShownFor.get(userId);
+    if (on && !compared) return;
+    await this.d.kv.set({ [`verified:${userId}`]: on ? JSON.stringify(compared) : null });
+    this.store.patchChat(userId, { verified: on });
+  }
+  /** A device I never compared joined a person I had verified: say so, before anything goes to it. */
+  private async checkVerified(userId: string, deviceIds: string[]): Promise<void> {
+    if (!this.store.chat(userId)?.verified) return;
+    const known = JSON.parse((await this.d.kv.get(`verified:${userId}`)) ?? "[]") as string[];
+    if (deviceIds.every((id) => known.includes(id)) || !this.store.chat(userId)?.verified) return;
+    await this.d.kv.set({ [`verified:${userId}`]: null });
+    this.store.patchChat(userId, { verified: false });
+    this.store.add(userId, { id: this.d.newId(), mine: false, kind: "system", text: "", at: this.now(), system: { event: "security", actor: null, target: userId } }, false);
+  }
+
   /** Encrypt for every device of one person and my own other device, and send it in one request. */
   private async sendDirect(
     userId: string,
@@ -644,6 +674,7 @@ export class MessagingClient {
         this.devices.delete(userId);
         return "nobody";
       }
+      if (!o.only) await this.checkVerified(userId, to);
       try {
         const recipients = [];
         for (const deviceId of to) recipients.push({ deviceId, ciphertext: await this.engine.encrypt(deviceId, body) });
@@ -790,6 +821,7 @@ export class MessagingClient {
     if ((await this.d.kv.get(`seen:${m.id}`)) !== null) return this.ack(m);
     // The server says who a device belongs to. The first answer is kept, so it cannot be changed later.
     const owner = await this.d.kv.get(`owner:${m.senderDeviceId}`);
+    if (owner === null && m.senderUserId !== this.d.userId) await this.checkVerified(m.senderUserId, [m.senderDeviceId]);
     if (owner !== null && owner !== m.senderUserId) return this.ack(m);
     const group = m.groupId ?? null;
     const box: Inbox = { env: "", from: m.senderUserId, device: m.senderDeviceId, group, outer: m.clientMessageId, at };

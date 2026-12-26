@@ -20,6 +20,7 @@
  *     the same device id is refused.
  */
 
+import { sha512 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes, utf8ToBytes, randomBytes } from "@noble/hashes/utils.js";
 import {
   aeadDecrypt,
@@ -315,6 +316,8 @@ function readRatchet(r: Reader): RatchetMessage {
 const senderContext = (groupId: string, senderDeviceId: string, keyId: string): Uint8Array =>
   utf8ToBytes(`${groupId}|${senderDeviceId}|${keyId}`);
 
+const CODE_ROUNDS = 1024;
+
 // ── The engine ───────────────────────────────────────────────────────────
 
 export type SignalEngineOptions = {
@@ -592,6 +595,44 @@ export class SignalEngine {
     await this.storage.set({
       ...save,
       [key]: JSON.stringify({ cur, old: others.slice(0, MAX_OLD_SESSIONS) } satisfies SessionRecord),
+    });
+  }
+
+  /**
+   * The security code of a chat: 60 digits made from the identity keys of ALL
+   * devices on both sides. Both people see the same digits only if the server
+   * gave each of them the other's real keys, and no hidden device was added.
+   * Like Signal's safety number: repeated hashing makes a look-alike expensive.
+   */
+  securityCode(myOtherDevices: string[], theirDevices: string[]): Promise<string> {
+    return this.run(async () => {
+      const me = await this.identity();
+      const keyOf = async (deviceId: string): Promise<string> => {
+        const known = await this.storage.get(`peer:${deviceId}`);
+        if (known !== null) return known;
+        // Not written to yet: take the keys now, and keep to them from here on.
+        const { session, pin } = await this.startSession(deviceId);
+        const rec = (await this.read<SessionRecord>(`session:${deviceId}`)) ?? { cur: null, old: [] };
+        await this.storage.set({ ...pin, [`session:${deviceId}`]: JSON.stringify({ cur: rec.cur ?? session, old: rec.old } satisfies SessionRecord) });
+        return pin[`peer:${deviceId}`] ?? (await this.storage.get(`peer:${deviceId}`))!;
+      };
+      const side = async (ids: string[], own: string[]): Promise<string> => {
+        const keys = [...own];
+        for (const id of ids) keys.push(await keyOf(id));
+        const all = utf8ToBytes(`security-code-v1|${keys.sort().join("|")}`);
+        let h = sha512(all);
+        for (let i = 0; i < CODE_ROUNDS; i++) h = sha512(new Uint8Array([...h, ...h.subarray(0, 32)]));
+        let digits = "";
+        for (let i = 0; i < 6; i++) {
+          let n = 0;
+          for (let j = 0; j < 5; j++) n = n * 256 + h[i * 5 + j]!;
+          digits += String(n % 100000).padStart(5, "0");
+        }
+        return digits;
+      };
+      const mine = await side(myOtherDevices, [me.dh.pub + me.sign.pub]);
+      const theirs = await side(theirDevices, []);
+      return [mine, theirs].sort().join("");
     });
   }
 

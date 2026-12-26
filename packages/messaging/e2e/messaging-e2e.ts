@@ -234,6 +234,32 @@ async function main(): Promise<void> {
   A.client.retry(A.last(b)!.id);
   check("unblocked: tapping the red clock sends it", await until(() => B.last(a)?.text === "blocked?"));
 
+  section("Security code");
+  {
+    const eve = await new Device(await login(undefined, "Eve")).up();
+    const finn = await new Device(await login(undefined, "Finn")).up();
+    const e = eve.s.userId;
+    const f = finn.s.userId;
+    eve.client.openDirect(f, "Finn");
+    const one = await eve.client.securityCode(f);
+    check("60 digits, before the first message", /^\d{60}$/.test(one.code) && !one.verified);
+    eve.client.sendText(f, "hello");
+    await until(() => finn.texts(e).length === 1);
+    check("the same on both phones", (await finn.client.securityCode(e)).code === one.code);
+    check("messages still go after making the code", (finn.client.sendText(e, "hi"), await until(() => eve.texts(f).includes("hi"))));
+    await eve.client.setVerified(f, true);
+    check("marked as compared", (await eve.client.securityCode(f)).verified);
+    const extra = await (await linkBrowser(finn)).up();
+    extra.client.openDirect(e, "Eve");
+    extra.client.sendText(e, "from a new browser");
+    await until(() => eve.texts(f).includes("from a new browser"));
+    const told = () => eve.client.store.chat(f)!.messages.some((m) => m.system?.event === "security");
+    check("a new device of theirs removes the mark and is reported", (await until(told)) && !eve.client.store.chat(f)!.verified);
+    const two = await eve.client.securityCode(f);
+    check("the code is a new one, again the same for all", two.code !== one.code && (await finn.client.securityCode(e)).code === two.code && (await extra.client.securityCode(e)).code === two.code);
+    for (const d of [eve, finn, extra]) d.down();
+  }
+
   section("Backup");
   const file = await exportBackup(A.client.store, "my long password");
   check("the file shows nothing without the password", !file.includes("hi family") && !file.includes("Bob"));

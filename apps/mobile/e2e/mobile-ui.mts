@@ -243,6 +243,12 @@ try {
   await row(a, 'Bala Raj').click();
   await a.getByRole('button', { name: 'About Bala Raj' }).click();
   await shot(a, '50-contact');
+  await a.getByRole('button', { name: /End-to-end encrypted/ }).click();
+  await a.getByRole('button', { name: 'The numbers are the same' }).click();
+  await a.getByText('You compared this code').waitFor({ timeout: 6000 });
+  check('the security code has 60 digits', /^\d{60}$/.test((await a.getByTestId('security-code').last().textContent()) ?? ''));
+  await shot(a, '50b-security-code');
+  await back(a);
   await a.getByRole('button', { name: 'Report' }).click();
   await a.getByRole('radio', { name: 'Spam' }).click();
   await shot(a, '51-report');

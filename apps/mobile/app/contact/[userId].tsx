@@ -32,7 +32,7 @@ export default function ContactInfo() {
         ) : null}
       </View>
       <Row icon="notifications-off-outline" label="Mute" hint="No notification for this chat" right={<Toggle label="Mute" on={!!chat.muted} onChange={(v) => void client.setMuted(userId, v).catch(fail)} />} />
-      <Row icon="lock-closed-outline" label="End-to-end encrypted" hint="Only the two of you can read messages and hear calls" />
+      <Row icon="lock-closed-outline" label="End-to-end encrypted" hint={chat.verified ? 'Security code compared' : 'Only the two of you can read messages and hear calls. Tap to compare the security code.'} {...(chat.gone ? {} : { onPress: () => router.push({ pathname: '/security-code/[userId]', params: { userId } }) })} />
       {chat.gone ? null : (
         <>
           <Row icon="ban-outline" label={isBlocked ? 'Unblock' : 'Block'} danger={!isBlocked} onPress={() => isBlocked

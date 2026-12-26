@@ -237,6 +237,17 @@ try {
   await a.locator(".th-who").click();
   await sleep(300);
   await shot(a, "32-contact");
+  const digits = async (p: Page) => ((await p.getByTestId("security-code").textContent({ timeout: 8000 })) ?? "");
+  await a.getByRole("button", { name: /End-to-end encrypted/ }).click();
+  const seen = await digits(a);
+  await a.getByRole("button", { name: "The numbers are the same" }).click();
+  await a.getByText("You compared this code").waitFor({ timeout: 6000 });
+  await shot(a, "32b-security-code");
+  await row(b, "Alice").click();
+  await b.locator(".th-who").click();
+  await b.getByRole("button", { name: /End-to-end encrypted/ }).click();
+  check("both see the same security code", /^\d{60}$/.test(seen) && (await digits(b)) === seen);
+  for (const p of [b, b, a]) await p.locator(".panel").getByLabel("Back", { exact: true }).click();
   await a.getByRole("button", { name: "Report" }).click();
   await a.getByLabel("Spam").check();
   await shot(a, "33-report");

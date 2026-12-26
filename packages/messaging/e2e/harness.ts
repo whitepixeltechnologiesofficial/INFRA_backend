@@ -13,6 +13,8 @@ export function check(name: string, ok: boolean, detail?: unknown): void {
   if (ok) passed++;
   else failed++;
   console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}${ok || detail === undefined ? "" : `\n        -> ${JSON.stringify(detail).slice(0, 700)}`}`);
+  // Shown on the run's page on GitHub, without opening the log.
+  if (!ok && process.env.GITHUB_ACTIONS) console.log(`::error::${name}: ${JSON.stringify(detail ?? "").slice(0, 900)}`);
 }
 export const section = (t: string): void => console.log(`\n[${t}]`);
 export function finish(): never {
