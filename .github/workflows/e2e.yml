@@ -1,0 +1,125 @@
+name: End-to-end tests
+
+# Everything together on a throw-away database: number check by SMS, encrypted
+# chats, groups, files, real calls in Chrome, admin dashboard, phone screens.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [launch/v1-complete]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PORT: '4000'
+      NODE_ENV: test
+      DATABASE_URL: postgres://postgres@127.0.0.1:5432/wpt_rebuild_check
+      REBUILD_ADMIN_URL: postgres://postgres@127.0.0.1:5432/postgres
+      # Made-up values, only for this test run.
+      JWT_SECRET: ci-only-jwt-secret-000000000000000000000000
+      DASHBOARD_JWT_SECRET: ci-only-dashboard-secret-0000000000000000
+      OTP_HMAC_SECRET: ci-only-code-secret-00000000000000000000000
+      SMS_GATEWAY_NUMBER: '+919876543210'
+      SMS_GATEWAY_WEBHOOK_SECRET: ci-only-gateway-secret
+      CORS_ORIGIN: http://localhost:3000,http://localhost:8081
+      TRUST_PROXY: '1'
+      BACKGROUND_JOBS: 'off'
+      MEDIA_DIR: /tmp/media
+      BACKEND_URL: http://localhost:4000
+      SHOTS: /tmp/shots
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run lint
+      - run: pnpm run typecheck
+      - run: pnpm run test
+      # Only from here on: one unit test checks what happens without it.
+      - run: echo "GLOBAL_SALT=ci-only-salt-0000000000000000000000000000" >> "$GITHUB_ENV"
+      - name: Build the database
+        run: node scripts/db-rebuild-check.mjs
+        working-directory: apps/backend
+      - name: Backend
+        run: bash scripts/run-e2e.sh
+        working-directory: apps/backend
+      - name: Start the finished backend
+        working-directory: apps/backend
+        run: |
+          pnpm run build
+          psql "$DATABASE_URL" -c 'TRUNCATE rate_limit_counters'
+          nohup node dist/index.js > /tmp/backend.log 2>&1 &
+          for i in $(seq 40); do curl -sf localhost:4000/api/v1/health && break; sleep 0.5; done
+      - name: Encrypted messaging
+        run: npx tsx e2e/messaging-e2e.ts
+        working-directory: packages/messaging
+      - name: Web app and dashboard
+        working-directory: apps/web
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          NEXT_PUBLIC_BACKEND_URL=http://localhost:4000 pnpm run build
+          nohup npx next start -p 3000 > /tmp/web.log 2>&1 &
+          sleep 5
+          psql "$DATABASE_URL" -c 'TRUNCATE rate_limit_counters'
+          pnpm run test:e2e
+      - name: Phone app screens
+        working-directory: apps/mobile
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          EXPO_PUBLIC_BACKEND_URL=http://localhost:4000 EXPO_PUBLIC_GLOBAL_SALT=$GLOBAL_SALT npx expo export --platform web --output-dir /tmp/mobile-web
+          nohup node e2e/serve.mjs /tmp/mobile-web > /tmp/mobile.log 2>&1 &
+          sleep 2
+          psql "$DATABASE_URL" -c 'TRUNCATE rate_limit_counters'
+          pnpm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: |
+            /tmp/shots
+            /tmp/backend.log
+          retention-days: 7
+
+  server-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/backend.Dockerfile -t chat-backend .
+      - run: docker build -f deploy/web.Dockerfile --build-arg NEXT_PUBLIC_BACKEND_URL=https://api.example.test -t chat-web .
+      - name: The web app starts
+        run: |
+          docker run -d --name web -p 3000:3000 chat-web
+          for i in $(seq 30); do curl -sf localhost:3000 >/dev/null && exit 0; sleep 1; done
+          docker logs web; exit 1
+      - name: The backend finds all its parts
+        run: |
+          docker run --rm chat-backend node --input-type=module -e "process.env.DATABASE_URL='postgres://x@127.0.0.1:1/x'; setTimeout(()=>process.exit(0),3000); await import('./dist/index.js')" 2>&1 | tee /tmp/o; ! grep -q ERR_MODULE_NOT_FOUND /tmp/o
+      - name: The call relay accepts its settings
+        run: |
+          sed 's/external-ip=CHANGE_ME/external-ip=203.0.113.5/; s/static-auth-secret=CHANGE_ME/static-auth-secret=ci/' deploy/turn/turnserver.conf.example > /tmp/turn.conf
+          docker run -d --name turn --network host -v /tmp/turn.conf:/etc/coturn/turnserver.conf:ro coturn/coturn:4.6-alpine -c /etc/coturn/turnserver.conf
+          sleep 4; docker logs turn 2>&1 | tail -30; docker ps --filter name=turn --filter status=running | grep turn
+          ! docker logs turn 2>&1 | grep -iE "bad configuration|unrecognized|error parsing"

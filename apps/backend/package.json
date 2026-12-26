@@ -6,10 +6,12 @@
   "scripts": {
     "test": "tsx src/verification/reverse-sms.test.ts && tsx src/db/pool-guard.test.ts && tsx src/routes/relay-limits.test.ts && tsx src/routes/otp-verify-response.test.ts && tsx src/auth/post-remediation.test.ts && tsx src/utils/phone-hash.test.ts && tsx src/routes/contacts.test.ts && tsx src/routes/admin-reports.test.ts && tsx src/routes/push.test.ts",
     "dev": "tsx watch src/index.ts",
-    "build": "tsc -p tsconfig.json",
-    "start": "node dist/index.js",
+    "build": "node scripts/build.mjs",
+    "start": "node --enable-source-maps dist/index.js",
     "lint": "eslint src --ext .ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "create-admin": "node dist/create-admin.js",
+    "test:e2e": "bash scripts/run-e2e.sh"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.117.2",
@@ -39,6 +41,7 @@
     "@typescript-eslint/eslint-plugin": "^8.67.0",
     "@typescript-eslint/parser": "^8.67.0",
     "drizzle-kit": "^0.31.10",
+    "esbuild": "^0.28.2",
     "eslint": "8.57.1",
     "socket.io-client": "^4.8.0",
     "tsx": "^4.19.0",

@@ -1,0 +1,10 @@
+# HTTPS in front of the two apps. Certificates come by themselves.
+api.example.in {
+	request_body {
+		max_size 60MB
+	}
+	reverse_proxy 127.0.0.1:4000
+}
+chat.example.in {
+	reverse_proxy 127.0.0.1:3010
+}

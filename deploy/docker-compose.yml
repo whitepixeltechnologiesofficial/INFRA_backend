@@ -1,0 +1,44 @@
+# Runs the backend, the web app and the call relay on one server.
+#   cp apps/backend/.env.example deploy/backend.env    (fill it in)
+#   cp deploy/turn/turnserver.conf.example deploy/turn/turnserver.conf    (fill it in)
+#   NEXT_PUBLIC_BACKEND_URL=https://api.example.in docker compose -f deploy/docker-compose.yml up -d --build
+# The two apps listen on this machine only; Caddy or Nginx in front gives them HTTPS.
+name: chat-app
+services:
+  backend:
+    build: { context: .., dockerfile: deploy/backend.Dockerfile }
+    env_file: backend.env
+    environment:
+      PORT: "4000"
+      TRUST_PROXY: "1"
+      MEDIA_DIR: /data/media
+    volumes: [media:/data/media]
+    ports: ["127.0.0.1:4000:4000"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    logging: { options: { max-size: 10m, max-file: "3" } }
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+      args:
+        NEXT_PUBLIC_BACKEND_URL: ${NEXT_PUBLIC_BACKEND_URL:?set the https address of the backend}
+        NEXT_PUBLIC_VAPID_PUBLIC_KEY: ${NEXT_PUBLIC_VAPID_PUBLIC_KEY:-}
+        NEXT_PUBLIC_TERMS_URL: ${NEXT_PUBLIC_TERMS_URL:-}
+        NEXT_PUBLIC_PRIVACY_URL: ${NEXT_PUBLIC_PRIVACY_URL:-}
+    ports: ["127.0.0.1:3010:3000"]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    logging: { options: { max-size: 10m, max-file: "3" } }
+  turn:
+    image: coturn/coturn:4.6-alpine
+    # The relay needs its real address and many ports, so it uses the server's network directly.
+    network_mode: host
+    volumes: ["./turn/turnserver.conf:/etc/coturn/turnserver.conf:ro"]
+    command: ["-c", "/etc/coturn/turnserver.conf"]
+    restart: unless-stopped
+    logging: { options: { max-size: 10m, max-file: "3" } }
+volumes:
+  media:

@@ -21,4 +21,5 @@ JARVIS.md
 
 # Local-only sprint docs and evidence (never commit)
 /S4-*.pdf
-/Sprint 4 - Helping Doc.md
+/Sprint 4 - Helping Doc.mddeploy/backend.env
+deploy/turn/turnserver.conf
