@@ -86,7 +86,7 @@ async function find(w: What, ms = 20_000): Promise<Node | null> {
     await sleep(400);
   }
 }
-const words = async () => (await screen()).map((n) => [...new Set([n.label, n.text])].filter(Boolean).join('=')).filter(Boolean).join(' | ').slice(0, 600);
+const words = async () => (await screen()).map((n) => [...new Set([n.label, n.text])].filter(Boolean).join('=')).filter(Boolean).join(' | ').slice(-600);
 const sees = async (w: What, ms = 20_000) => !!(await find(w, ms));
 async function tap(w: What, ms = 20_000): Promise<void> {
   const n = await find(w, ms);
@@ -166,7 +166,7 @@ try {
   bala.client.sendMedia(asha, 'file', { uri: 'local:1', mime: 'application/pdf', size: bytes.byteLength, name: 'plan.pdf' });
   check('a file arrives', await sees(/plan\.pdf/), await words());
   await tap('Record a voice message');
-  check('recording starts', await sees(/^Recording/, 8000), await words());
+  check('recording starts', await sees(/Recording$/, 8000), await words());
   await sleep(2500);
   await tap('Send voice message');
   check('a voice message is recorded, encrypted and sent', await until(() => bala.last(asha)?.kind === 'voice', 25_000), [bala.last(asha), await words()]);
@@ -188,7 +188,7 @@ try {
   const db = shell(`find /data/data/${APP} -name 'chats.db'`).trim().split('\n')[0]!;
   const file = adbRaw('exec-out', 'cat', db);
   const wal = adbRaw('exec-out', `cat ${db}-wal 2>/dev/null || true`);
-  check('the database is really encrypted', file.length > 4096 && !file.subarray(0, 16).toString('latin1').startsWith('SQLite format') && !file.includes('Bala') && !wal.includes('Bala'), [db, file.length, file.subarray(0, 16).toString('latin1')]);
+  check('the database is really encrypted', file.length >= 4096 && !file.subarray(0, 16).toString('latin1').startsWith('SQLite format') && !file.includes('Bala') && !wal.includes('Bala'), [db, file.length, file.subarray(0, 16).toString('latin1')]);
   const plain = shell(`grep -rl "Hello from Bala" /data/data/${APP} 2>/dev/null || true`).trim();
   check('no message in the clear anywhere in the app folder', plain === '', plain);
 

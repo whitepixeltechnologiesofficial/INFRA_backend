@@ -14,12 +14,13 @@ import { askMicrophone } from './voice-recorder';
 
 function Round({ icon, label, on, tone, onPress, turn }: { icon: IconName; label: string; on?: boolean; tone?: string; onPress: () => void; turn?: boolean }) {
   return (
-    <View style={{ alignItems: 'center', gap: 8, width: 76 }}>
-      <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({ pressed }) => ({ width: 62, height: 62, borderRadius: 31, alignItems: 'center', justifyContent: 'center', backgroundColor: tone ?? (on ? '#fff' : 'rgba(255,255,255,0.18)'), opacity: pressed ? 0.75 : 1 })}>
+    // The word under the circle belongs to the button too.
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} hitSlop={6} style={({ pressed }) => ({ alignItems: 'center', gap: 8, width: 76, opacity: pressed ? 0.75 : 1 })}>
+      <View style={{ width: 62, height: 62, borderRadius: 31, alignItems: 'center', justifyContent: 'center', backgroundColor: tone ?? (on ? '#fff' : 'rgba(255,255,255,0.18)') }}>
         <Ionicons name={icon} size={27} color={on && !tone ? '#10161B' : '#fff'} style={turn ? { transform: [{ rotate: '135deg' }] } : undefined} />
-      </Pressable>
+      </View>
       <Text style={{ color: '#D3DBE0', fontFamily: F.body, fontSize: 13, textAlign: 'center' }}>{label}</Text>
-    </View>
+    </Pressable>
   );
 }
 
